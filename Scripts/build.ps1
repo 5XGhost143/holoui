@@ -43,7 +43,7 @@ $clangCxx = Resolve-ToolPath "clang++" @(
 & $cmakeExe -S $repoRoot -B $buildDir -G Ninja `
     "-DCMAKE_MAKE_PROGRAM=$ninjaExe" `
     "-DCMAKE_CXX_COMPILER=$clangCxx" `
-    "-DCMAKE_BUILD_TYPE=Debug"
+    "-DCMAKE_BUILD_TYPE=Release"
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

@@ -42,6 +42,22 @@ bool matchesCondition(const StyleCondition& condition, const StyleResolveContext
     return condition.negated ? !rawMatch : rawMatch;
 }
 
+bool hasActiveOverrides(const Style& declared, const StyleResolveContext& context) {
+    for (const Style::ConditionalRule& rule : declared._conditionalRules) {
+        if (rule.overrideStyle != nullptr && matchesCondition(rule.condition, context)) {
+            return true;
+        }
+    }
+    if (context.disabled) {
+        return declared._disabledStyle != nullptr;
+    }
+    return (context.checked && declared._checkedStyle != nullptr) ||
+        (context.hovered && declared._hoverStyle != nullptr) ||
+        (context.focused && declared._focusStyle != nullptr) ||
+        (context.focusVisible && declared._focusVisibleStyle != nullptr) ||
+        (context.active && declared._activeStyle != nullptr);
+}
+
 Style flattenActiveStates(const Style& declared, const StyleResolveContext& context) {
     Style activeStyle = declared;
 
@@ -123,7 +139,11 @@ ComputedStyle ComputedStyle::resolve(
     const Style& declared,
     const ComputedStyle* parentComputed,
     const StyleResolveContext& context) {
-    const Style effective = flattenActiveStates(declared, context);
+    std::optional<Style> flattened;
+    if (hasActiveOverrides(declared, context)) {
+        flattened = flattenActiveStates(declared, context);
+    }
+    const Style& effective = flattened.has_value() ? *flattened : declared;
     const Theme activeTheme = context.store != nullptr ? context.store->theme() : Theme::Dark;
 
     ComputedStyle out;

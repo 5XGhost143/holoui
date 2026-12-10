@@ -1,5 +1,6 @@
 #include "Core/Holo.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -60,6 +61,50 @@ struct ShowcaseState {
     bool previewGrayscale = false;
     int applyCount = 0;
     holo::TextureId previewTexture = holo::kNoTexture;
+
+    using Clock = std::chrono::steady_clock;
+    static constexpr int kWarmupFrames = 30;
+    static constexpr int kSmokeTestFrames = 2;
+    static constexpr int kBenchmarkFrames = 400;
+
+    int frameLimit = 0;
+    bool isBenchmark = false;
+    int frameCounter = 0;
+    int measuredFrames = 0;
+    double totalSeconds = 0.0;
+    double buildSeconds = 0.0;
+    Clock::time_point lastFrameMark = Clock::now();
+
+    bool shouldMeasure() const {
+        return isBenchmark && frameCounter >= kWarmupFrames;
+    }
+
+    bool hasReachedFrameLimit(int frames) const {
+        return frameLimit > 0 && frames >= frameLimit;
+    }
+
+    void markFrameEnd() {
+        const Clock::time_point now = Clock::now();
+        if (shouldMeasure()) {
+            totalSeconds += std::chrono::duration<double>(now - lastFrameMark).count();
+            measuredFrames += 1;
+        }
+        frameCounter += 1;
+        lastFrameMark = now;
+    }
+
+    void printBenchmark(const char* backendLabel) const {
+        if (measuredFrames == 0) {
+            return;
+        }
+        const double frames = static_cast<double>(measuredFrames);
+        std::printf(
+            "%s: %.3f ms/frame (%.1f fps), ui build %.3f ms/frame\n",
+            backendLabel,
+            totalSeconds * 1000.0 / frames,
+            frames / totalSeconds,
+            buildSeconds * 1000.0 / frames);
+    }
 };
 
 const char* backendName(ShowcaseBackend backend) {
@@ -153,6 +198,7 @@ void buildShowcaseFrame(holo::Context& ui, ShowcaseState& state, ShowcaseBackend
     holo::setVar("accent", kAccents[state.accentIndex % 3]);
     holo::setVar("accent-hover", kAccentHovers[state.accentIndex % 3]);
 
+    const ShowcaseState::Clock::time_point buildStart = ShowcaseState::Clock::now();
     constexpr float kDt = 1.0f / 60.0f;
     state.elapsedSeconds += kDt;
 
@@ -411,6 +457,11 @@ void buildShowcaseFrame(holo::Context& ui, ShowcaseState& state, ShowcaseBackend
     holo::end();
 
     ui.endFrame();
+
+    if (state.shouldMeasure()) {
+        state.buildSeconds +=
+            std::chrono::duration<double>(ShowcaseState::Clock::now() - buildStart).count();
+    }
 }
 
 #if defined(_WIN32)
@@ -578,7 +629,19 @@ HGLRC createGlCoreContext(HDC dc) {
     return legacy;
 }
 
-int runOpenGLWin32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
+using WglSwapIntervalFn = BOOL(WINAPI*)(int);
+
+void disableWglVsync(bool isEnabled) {
+    if (!isEnabled) {
+        return;
+    }
+    const auto swapInterval = reinterpret_cast<WglSwapIntervalFn>(wglGetProcAddress("wglSwapIntervalEXT"));
+    if (swapInterval != nullptr) {
+        swapInterval(0);
+    }
+}
+
+int runOpenGLWin32(HWND hwnd, ShowcaseState& state) {
     HDC dc = GetDC(hwnd);
     HGLRC glCtx = createGlCoreContext(dc);
     if (glCtx == nullptr) {
@@ -594,6 +657,7 @@ int runOpenGLWin32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
         if (!backend.isValid()) {
             code = 1;
         } else {
+            disableWglVsync(state.isBenchmark);
             const auto previewPixels = generateProceduralPreviewPixels(128, 96);
             state.previewTexture = backend.createTextureRgba8(128, 96, previewPixels.data());
 
@@ -608,8 +672,10 @@ int runOpenGLWin32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
                 backend.render();
                 SwapBuffers(dc);
 
+                state.markFrameEnd();
+
                 frames += 1;
-                if (smokeTest && frames >= 2) {
+                if (state.hasReachedFrameLimit(frames)) {
                     break;
                 }
             }
@@ -624,7 +690,7 @@ int runOpenGLWin32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
     return code;
 }
 
-int runD3D11Win32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
+int runD3D11Win32(HWND hwnd, ShowcaseState& state) {
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 2;
     sd.BufferDesc.Width = static_cast<UINT>(state.width);
@@ -699,10 +765,12 @@ int runD3D11Win32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
 
         buildShowcaseFrame(ui, state, ShowcaseBackend::D3D11);
         backend.render();
-        swapChain->Present(1, 0);
+        swapChain->Present(state.isBenchmark ? 0 : 1, 0);
+
+        state.markFrameEnd();
 
         frames += 1;
-        if (smokeTest && frames >= 2) {
+        if (state.hasReachedFrameLimit(frames)) {
             break;
         }
     }
@@ -712,7 +780,7 @@ int runD3D11Win32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
     return 0;
 }
 
-int runD3D12Win32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
+int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
     ComPtr<IDXGIFactory4> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) {
         return 1;
@@ -825,7 +893,7 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
 
         ID3D12CommandList* lists[] = {cmd.Get()};
         queue->ExecuteCommandLists(1, lists);
-        swapChain->Present(1, 0);
+        swapChain->Present(state.isBenchmark ? 0 : 1, 0);
 
         fenceVal += 1;
         queue->Signal(fence.Get(), fenceVal);
@@ -834,8 +902,10 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
             WaitForSingleObject(fenceEvent, INFINITE);
         }
 
+        state.markFrameEnd();
+
         frames += 1;
-        if (smokeTest && frames >= 2) {
+        if (state.hasReachedFrameLimit(frames)) {
             break;
         }
     }
@@ -848,11 +918,23 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state, bool smokeTest) {
 
 #endif
 
+VkPresentModeKHR pickBenchmarkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR surface) {
+    uint32_t count = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, &count, nullptr);
+    std::vector<VkPresentModeKHR> modes(count);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, &count, modes.data());
+    for (const VkPresentModeKHR mode : modes) {
+        if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            return mode;
+        }
+    }
+    return VK_PRESENT_MODE_FIFO_KHR;
+}
+
 int runVulkanShowcase(
     VkInstance instance,
     VkSurfaceKHR surface,
     ShowcaseState& state,
-    bool smokeTest,
     bool (*pumpFn)(ShowcaseState&, void*),
     void* platformPtr) {
     uint32_t gpuCount = 0;
@@ -931,7 +1013,7 @@ int runVulkanShowcase(
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform = caps.currentTransform;
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    sci.presentMode = state.isBenchmark ? pickBenchmarkPresentMode(phys, surface) : VK_PRESENT_MODE_FIFO_KHR;
     sci.clipped = VK_TRUE;
 
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
@@ -1088,8 +1170,10 @@ int runVulkanShowcase(
                 vkQueuePresentKHR(queue, &pres);
                 vkQueueWaitIdle(queue);
 
+                state.markFrameEnd();
+
                 frames += 1;
-                if (smokeTest && frames >= 2) {
+                if (state.hasReachedFrameLimit(frames)) {
                     break;
                 }
             }
@@ -1114,8 +1198,14 @@ int runVulkanShowcase(
 
 #if defined(_WIN32)
 
-int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
+int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
     ShowcaseState state;
+    state.isBenchmark = benchmark;
+    if (smokeTest) {
+        state.frameLimit = ShowcaseState::kSmokeTestFrames;
+    } else if (benchmark) {
+        state.frameLimit = ShowcaseState::kBenchmarkFrames;
+    }
     HINSTANCE instance = GetModuleHandleW(nullptr);
 
     WNDCLASSEXW wc{};
@@ -1150,11 +1240,11 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
 
     int code = 1;
     if (backend == ShowcaseBackend::OpenGL) {
-        code = runOpenGLWin32(hwnd, state, smokeTest);
+        code = runOpenGLWin32(hwnd, state);
     } else if (backend == ShowcaseBackend::D3D11) {
-        code = runD3D11Win32(hwnd, state, smokeTest);
+        code = runD3D11Win32(hwnd, state);
     } else if (backend == ShowcaseBackend::D3D12) {
-        code = runD3D12Win32(hwnd, state, smokeTest);
+        code = runD3D12Win32(hwnd, state);
     } else if (backend == ShowcaseBackend::Vulkan) {
         const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
         VkApplicationInfo app{};
@@ -1179,7 +1269,6 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
                     vkInst,
                     surf,
                     state,
-                    smokeTest,
                     [](ShowcaseState& st, void*) {
                         return pumpWin32(st);
                     },
@@ -1190,6 +1279,7 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
         }
     }
 
+    state.printBenchmark(backendName(backend));
     DestroyWindow(hwnd);
     UnregisterClassW(wc.lpszClassName, instance);
     return code;
@@ -1293,7 +1383,7 @@ bool pumpX11(ShowcaseState& state, void* raw) {
     return state.running;
 }
 
-int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
+int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
     if (backend == ShowcaseBackend::D3D11 || backend == ShowcaseBackend::D3D12) {
         return 1;
     }
@@ -1303,6 +1393,12 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
     }
 
     ShowcaseState state;
+    state.isBenchmark = benchmark;
+    if (smokeTest) {
+        state.frameLimit = ShowcaseState::kSmokeTestFrames;
+    } else if (benchmark) {
+        state.frameLimit = ShowcaseState::kBenchmarkFrames;
+    }
     if (backend == ShowcaseBackend::Vulkan) {
         Window win = XCreateSimpleWindow(
             dpy,
@@ -1347,13 +1443,14 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
             VkSurfaceKHR surf = VK_NULL_HANDLE;
             if (vkCreateXlibSurfaceKHR(vkInst, &si, nullptr, &surf) == VK_SUCCESS) {
                 X11Ctx env{dpy, wmDel};
-                code = runVulkanShowcase(vkInst, surf, state, smokeTest, &pumpX11, &env);
+                code = runVulkanShowcase(vkInst, surf, state, &pumpX11, &env);
                 vkDestroySurfaceKHR(vkInst, surf, nullptr);
             }
             vkDestroyInstance(vkInst, nullptr);
         }
         XDestroyWindow(dpy, win);
         XCloseDisplay(dpy);
+        state.printBenchmark(backendName(backend));
         return code;
     }
 
@@ -1437,8 +1534,9 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
                 buildShowcaseFrame(ui, state, ShowcaseBackend::OpenGL);
                 backend.render();
                 glXSwapBuffers(dpy, win);
+                state.markFrameEnd();
                 frames += 1;
-                if (smokeTest && frames >= 2) {
+                if (state.hasReachedFrameLimit(frames)) {
                     break;
                 }
             }
@@ -1447,6 +1545,7 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
         state.ui = nullptr;
     }
 
+    state.printBenchmark(backendName(backend));
     glXMakeCurrent(dpy, None, nullptr);
     glXDestroyContext(dpy, glCtx);
     XDestroyWindow(dpy, win);
@@ -1461,11 +1560,14 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest) {
 
 int main(int argc, char** argv) {
     bool smokeTest = false;
+    bool benchmark = false;
     ShowcaseBackend backend = ShowcaseBackend::OpenGL;
 
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--smoke-test") == 0) {
             smokeTest = true;
+        } else if (std::strcmp(argv[i], "--benchmark") == 0) {
+            benchmark = true;
         } else if (std::strcmp(argv[i], "--backend=vulkan") == 0) {
             backend = ShowcaseBackend::Vulkan;
         } else if (std::strcmp(argv[i], "--backend=d3d11") == 0) {
@@ -1477,5 +1579,5 @@ int main(int argc, char** argv) {
         }
     }
 
-    return launchShowcase(backend, smokeTest);
+    return launchShowcase(backend, smokeTest, benchmark);
 }

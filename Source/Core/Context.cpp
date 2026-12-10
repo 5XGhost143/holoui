@@ -3,8 +3,16 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include <chrono>
+#include <cstdio>
 
 namespace holo {
+
+static double gT[6];
+static int gN;
+static double nowMs() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 namespace {
 
@@ -395,8 +403,10 @@ void Context::finalizeLayoutAndEmit() {
         }
     }
 
+    double t0 = nowMs();
     propagateParentInteractionStates();
     _layout.compute(_viewportSize, _rootFontSize, _styleStore, _fontAtlas);
+    gT[0] += nowMs() - t0;
 
     const Vec2 mousePos = _input.mousePosition();
     bool liveHoverChanged = false;
@@ -470,6 +480,7 @@ void Context::finalizeLayoutAndEmit() {
         _layout.compute(_viewportSize, _rootFontSize, _styleStore, _fontAtlas);
     }
 
+    double t1 = nowMs();
     _motion.step(
         nodes,
         _deltaTime,
@@ -477,6 +488,8 @@ void Context::finalizeLayoutAndEmit() {
         _viewportSize,
         _rootFontSize,
         _styleStore);
+    gT[1] += nowMs() - t1;
+    double t2 = nowMs();
 
     _previousBounds.clear();
     for (const LayoutNode& node : nodes) {
@@ -503,6 +516,10 @@ void Context::finalizeLayoutAndEmit() {
 
     for (NodeId rootId : roots) {
         emitLayoutNode(rootId);
+    }
+    gT[2] += nowMs() - t2;
+    if (++gN == 400) {
+        std::printf("PROF layout %.3f motion %.3f emit %.3f nodes %zu\n", gT[0] / gN, gT[1] / gN, gT[2] / gN, nodes.size());
     }
 }
 

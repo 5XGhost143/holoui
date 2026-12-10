@@ -38,32 +38,64 @@ Rect computeContentBoxFromBorderBox(const Rect& borderBox, const ComputedStyle& 
         std::max(0.0f, borderBox.height - insetTop - insetBottom));
 }
 
-Style buildEffectiveNodeDeclaration(
-    const std::vector<LayoutNode>& nodes,
-    NodeId id) {
-    const LayoutNode& current = nodes[static_cast<size_t>(id)];
+bool measuresMatch(const TextStyle& a, const TextStyle& b) {
+    return a.fontSize == b.fontSize &&
+        a.fontWeight == b.fontWeight &&
+        a.lineHeightMultiplier == b.lineHeightMultiplier &&
+        a.letterSpacing == b.letterSpacing &&
+        a.wrap == b.wrap &&
+        a.ellipsis == b.ellipsis &&
+        a.lineClamp == b.lineClamp &&
+        a.balance == b.balance &&
+        a.fontFamily == b.fontFamily;
+}
+
+}
+
+const Style& LayoutEngine::effectiveDeclaration(NodeId id) {
+    const size_t index = static_cast<size_t>(id);
+    if (_hasEffectiveStyle[index] != 0) {
+        return _effectiveStyles[index];
+    }
+
+    const LayoutNode& current = _nodes[index];
     Style combined = current.defaultStyle;
 
-    if (current.parent != kInvalidNode) {
-        std::vector<NodeId> ancestors;
-        NodeId cursor = current.parent;
-        while (cursor != kInvalidNode) {
-            ancestors.push_back(cursor);
-            cursor = nodes[static_cast<size_t>(cursor)].parent;
-        }
+    std::vector<NodeId> ancestors;
+    NodeId cursor = current.parent;
+    while (cursor != kInvalidNode) {
+        ancestors.push_back(cursor);
+        cursor = _nodes[static_cast<size_t>(cursor)].parent;
+    }
 
-        for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
-            const LayoutNode& ancestor = nodes[static_cast<size_t>(*it)];
-            combined = combined.mergedWith(
-                ancestor.defaultStyle.childStyleFor(current.widgetType));
-            combined = combined.mergedWith(
-                ancestor.declaredStyle.childStyleFor(current.widgetType));
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+        const LayoutNode& ancestor = _nodes[static_cast<size_t>(*it)];
+        if (!ancestor.defaultStyle._childRules.empty()) {
+            combined = combined.mergedWith(ancestor.defaultStyle.childStyleFor(current.widgetType));
+        }
+        if (!ancestor.declaredStyle._childRules.empty()) {
+            combined = combined.mergedWith(ancestor.declaredStyle.childStyleFor(current.widgetType));
         }
     }
 
-    return combined.mergedWith(current.declaredStyle);
+    _effectiveStyles[index] = combined.mergedWith(current.declaredStyle);
+    _hasEffectiveStyle[index] = 1;
+    return _effectiveStyles[index];
 }
 
+Vec2 LayoutEngine::measureText(NodeId id, float maxWidth, const SolveEnv& env) {
+    const LayoutNode& current = _nodes[static_cast<size_t>(id)];
+    TextMeasureEntry& entry = _textMeasures[static_cast<size_t>(id)];
+    const TextStyle style = current.computed.toTextStyle();
+    if (entry.isValid && entry.maxWidth == maxWidth && measuresMatch(entry.style, style)) {
+        return entry.size;
+    }
+
+    entry.size = TextLayout::build(*env.fontAtlas, current.textContent, style, maxWidth).measuredSize;
+    entry.style = style;
+    entry.maxWidth = maxWidth;
+    entry.isValid = true;
+    return entry.size;
 }
 
 void LayoutEngine::clear() {
@@ -115,6 +147,19 @@ void LayoutEngine::compute(
     if (_nodes.empty()) {
         return;
     }
+
+    if (_effectiveStyles.size() < _nodes.size()) {
+        _effectiveStyles.resize(_nodes.size());
+    }
+    if (_textMeasures.size() < _nodes.size()) {
+        _textMeasures.resize(_nodes.size());
+    }
+    for (TextMeasureEntry& entry : _textMeasures) {
+        entry.isValid = false;
+    }
+    _hasEffectiveStyle.assign(_nodes.size(), 0);
+    _resolveStates.assign(_nodes.size(), ResolveState());
+    _measureEntries.assign(_nodes.size(), MeasureEntry());
 
     SolveEnv env;
     env.viewportSize = viewportSize;
@@ -182,6 +227,24 @@ void LayoutEngine::resolveNodeStyle(
         ? &_nodes[static_cast<size_t>(target.parent)].computed
         : nullptr;
 
+    ResolveState& state = _resolveStates[static_cast<size_t>(id)];
+    const uint32_t parentEpoch = target.parent != kInvalidNode
+        ? _resolveStates[static_cast<size_t>(target.parent)].epoch
+        : 0;
+    if (state.isValid &&
+        state.parentSize == parentContentSize &&
+        state.containerWidth == containerWidth &&
+        state.containerHeight == containerHeight &&
+        state.parentEpoch == parentEpoch) {
+        return;
+    }
+    state.isValid = true;
+    state.parentSize = parentContentSize;
+    state.containerWidth = containerWidth;
+    state.containerHeight = containerHeight;
+    state.parentEpoch = parentEpoch;
+    state.epoch += 1;
+
     StyleResolveContext ctx;
     ctx.parentSize = parentContentSize;
     ctx.viewportSize = env.viewportSize;
@@ -199,11 +262,35 @@ void LayoutEngine::resolveNodeStyle(
     ctx.containerWidth = containerWidth;
     ctx.containerHeight = containerHeight;
 
-    const Style effectiveDecl = buildEffectiveNodeDeclaration(_nodes, id);
-    target.computed = ComputedStyle::resolve(effectiveDecl, parentComputed, ctx);
+    target.computed = ComputedStyle::resolve(effectiveDeclaration(id), parentComputed, ctx);
 }
 
 Vec2 LayoutEngine::measureIntrinsicBorderSize(
+    NodeId id,
+    float availableWidth,
+    float availableHeight,
+    const SolveEnv& env) {
+    const size_t index = static_cast<size_t>(id);
+    const uint32_t epoch = _resolveStates[index].epoch;
+    const MeasureEntry& cached = _measureEntries[index];
+    if (cached.isValid &&
+        cached.epoch == epoch &&
+        cached.availableWidth == availableWidth &&
+        cached.availableHeight == availableHeight) {
+        return cached.size;
+    }
+
+    const Vec2 size = computeIntrinsicBorderSize(id, availableWidth, availableHeight, env);
+    MeasureEntry& entry = _measureEntries[index];
+    entry.isValid = true;
+    entry.availableWidth = availableWidth;
+    entry.availableHeight = availableHeight;
+    entry.epoch = _resolveStates[index].epoch;
+    entry.size = size;
+    return size;
+}
+
+Vec2 LayoutEngine::computeIntrinsicBorderSize(
     NodeId id,
     float availableWidth,
     float availableHeight,
@@ -225,13 +312,9 @@ Vec2 LayoutEngine::measureIntrinsicBorderSize(
 
     Vec2 contentSize = current.intrinsicContentSize;
     if (!current.textContent.empty() && env.fontAtlas != nullptr) {
-        const TextLayoutResult textRes = TextLayout::build(
-            *env.fontAtlas,
-            current.textContent,
-            current.computed.toTextStyle(),
-            contentMaxWidth);
-        contentSize.x = std::max(contentSize.x, textRes.measuredSize.x);
-        contentSize.y = std::max(contentSize.y, textRes.measuredSize.y);
+        const Vec2 textSize = measureText(id, contentMaxWidth, env);
+        contentSize.x = std::max(contentSize.x, textSize.x);
+        contentSize.y = std::max(contentSize.y, textSize.y);
     }
 
     if (!current.children.empty()) {

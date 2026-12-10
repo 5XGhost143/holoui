@@ -40,6 +40,38 @@ private:
         FontAtlas* fontAtlas = nullptr;
     };
 
+    struct TextMeasureEntry {
+        bool isValid = false;
+        float maxWidth = 0.0f;
+        TextStyle style;
+        Vec2 size;
+    };
+
+    struct ResolveState {
+        bool isValid = false;
+        Vec2 parentSize;
+        float containerWidth = 0.0f;
+        float containerHeight = 0.0f;
+        uint32_t parentEpoch = 0;
+        uint32_t epoch = 0;
+    };
+
+    struct MeasureEntry {
+        bool isValid = false;
+        float availableWidth = 0.0f;
+        float availableHeight = 0.0f;
+        uint32_t epoch = 0;
+        Vec2 size;
+    };
+
+    const Style& effectiveDeclaration(NodeId id);
+    Vec2 measureText(NodeId id, float maxWidth, const SolveEnv& env);
+    Vec2 computeIntrinsicBorderSize(
+        NodeId id,
+        float availableWidth,
+        float availableHeight,
+        const SolveEnv& env);
+
     void resolveNodeStyle(
         NodeId id,
         const Vec2& parentContentSize,
@@ -59,6 +91,11 @@ private:
     void applyScrollAndPropagateOffset(NodeId id, const Vec2& delta, const Rect& activeClip, bool parentClipped);
 
     std::vector<LayoutNode> _nodes;
+    std::vector<Style> _effectiveStyles;
+    std::vector<uint8_t> _hasEffectiveStyle;
+    std::vector<TextMeasureEntry> _textMeasures;
+    std::vector<ResolveState> _resolveStates;
+    std::vector<MeasureEntry> _measureEntries;
 };
 
 }
