@@ -64,8 +64,23 @@ void recordDemoFrame(holo::Context& ui, DemoState& state) {
         state.mouseY,
         state.mouseDown);
 
+    holo::ShapeStyle bgOrbLeft;
+    bgOrbLeft.background = holo::radialGradient("#3b82f6", "transparent");
+    bgOrbLeft.radii = holo::CornerRadii(150.0f);
+    ui.drawList().addStyledBox(holo::Rect(110.0f, 40.0f, 300.0f, 300.0f), bgOrbLeft);
+
+    holo::ShapeStyle bgOrbRight;
+    bgOrbRight.background = holo::radialGradient("#ec4899", "transparent");
+    bgOrbRight.radii = holo::CornerRadii(160.0f);
+    ui.drawList().addStyledBox(holo::Rect(470.0f, 240.0f, 320.0f, 320.0f), bgOrbRight);
+
     const auto panelStyle = holo::style()
         .width(holo::clamp(340, holo::percent(64), 560))
+        .background(
+            state.darkMode
+                ? holo::rgba(30, 30, 46, 0.62f)
+                : holo::rgba(255, 255, 255, 0.68f))
+        .backdropBlur(18.0f)
         .child(holo::Button, holo::style().radius(10));
 
     const auto primaryStyle = holo::style()

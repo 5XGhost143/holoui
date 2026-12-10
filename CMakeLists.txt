@@ -73,6 +73,16 @@ if(WIN32)
             "kOpenGLUIFragmentShader"
             "Shader/OpenGL/UIFrag.h"
         )
+        holo_embed_shader(
+            "Source/Shader/OpenGL/Effect.vert"
+            "kOpenGLEffectVertexShader"
+            "Shader/OpenGL/EffectVert.h"
+        )
+        holo_embed_shader(
+            "Source/Shader/OpenGL/Effect.frag"
+            "kOpenGLEffectFragmentShader"
+            "Shader/OpenGL/EffectFrag.h"
+        )
         list(APPEND HOLO_BACKEND_SOURCES
             Source/OpenGL/OpenGLBackend.cpp
             Source/OpenGL/OpenGLFunctions.cpp
@@ -105,6 +115,16 @@ elseif(UNIX AND NOT APPLE)
             "Source/Shader/OpenGL/UI.frag"
             "kOpenGLUIFragmentShader"
             "Shader/OpenGL/UIFrag.h"
+        )
+        holo_embed_shader(
+            "Source/Shader/OpenGL/Effect.vert"
+            "kOpenGLEffectVertexShader"
+            "Shader/OpenGL/EffectVert.h"
+        )
+        holo_embed_shader(
+            "Source/Shader/OpenGL/Effect.frag"
+            "kOpenGLEffectFragmentShader"
+            "Shader/OpenGL/EffectFrag.h"
         )
         list(APPEND HOLO_BACKEND_SOURCES
             Source/OpenGL/OpenGLBackend.cpp

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -402,4 +403,120 @@ HOLO_TEST(Render_WhenTextDrawn_UploadsFontAtlasAndRendersVisibleGlyphPixels) {
         }
     }
     HOLO_EXPECT(litPixels > 40);
+}
+
+HOLO_TEST(Render_WhenBackdropBlurAppliedOverSharpSplitScene_BlursUnderlyingEdgeInsideGlassPanel) {
+    constexpr int kWidth = 160;
+    constexpr int kHeight = 120;
+    ScopedTestGlContext glContext(kWidth, kHeight);
+    if (!glContext.isAvailable()) {
+        return;
+    }
+
+    holo::Context ui;
+    holo::OpenGLBackend backend(ui);
+    HOLO_EXPECT(backend.isValid());
+
+    glViewport(0, 0, kWidth, kHeight);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, kWidth / 2, kHeight);
+    glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(kWidth / 2, 0, kWidth / 2, kHeight);
+    glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+
+    ui.beginFrame(static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 0.0f, false);
+    holo::box(
+        holo::style()
+            .position(holo::Absolute)
+            .left(30)
+            .top(30)
+            .width(100)
+            .height(60)
+            .radius(12)
+            .backdropBlur(12.0f));
+    holo::end();
+    ui.endFrame();
+
+    backend.render();
+    glFinish();
+
+    const auto blurredSeamLeft = readTopLeftPixel(kHeight, 77, 60);
+    const auto sharpSeamAboveGlass = readTopLeftPixel(kHeight, 77, 10);
+
+    HOLO_EXPECT(sharpSeamAboveGlass[0] >= 250 && sharpSeamAboveGlass[2] <= 5);
+    HOLO_EXPECT(blurredSeamLeft[0] > 40 && blurredSeamLeft[2] > 40);
+}
+
+HOLO_TEST(Render_WhenGrayscaleAndOpacityGroupApplied_DesaturatesAndCompositesChildrenWithoutDoubleAlpha) {
+    constexpr int kWidth = 160;
+    constexpr int kHeight = 120;
+    ScopedTestGlContext glContext(kWidth, kHeight);
+    if (!glContext.isAvailable()) {
+        return;
+    }
+
+    holo::Context ui;
+    holo::OpenGLBackend backend(ui);
+    HOLO_EXPECT(backend.isValid());
+
+    glViewport(0, 0, kWidth, kHeight);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    ui.beginFrame(static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 0.0f, false);
+
+    holo::box(
+        holo::style()
+            .position(holo::Absolute)
+            .left(10)
+            .top(10)
+            .width(50)
+            .height(50)
+            .background("#ff2040")
+            .grayscale(1.0f));
+    holo::end();
+
+    holo::box(
+        holo::style()
+            .position(holo::Absolute)
+            .left(80)
+            .top(10)
+            .width(70)
+            .height(70)
+            .opacity(0.5f));
+    holo::box(
+        holo::style()
+            .position(holo::Absolute)
+            .left(0)
+            .top(0)
+            .width(50)
+            .height(50)
+            .background("#ffffff"));
+    holo::end();
+    holo::box(
+        holo::style()
+            .position(holo::Absolute)
+            .left(15)
+            .top(15)
+            .width(50)
+            .height(50)
+            .background("#ffffff"));
+    holo::end();
+    holo::end();
+
+    ui.endFrame();
+
+    backend.render();
+    glFinish();
+
+    const auto grayPx = readTopLeftPixel(kHeight, 30, 30);
+    HOLO_EXPECT(grayPx[0] > 40);
+    HOLO_EXPECT(std::abs(static_cast<int>(grayPx[0]) - static_cast<int>(grayPx[1])) <= 3);
+    HOLO_EXPECT(std::abs(static_cast<int>(grayPx[1]) - static_cast<int>(grayPx[2])) <= 3);
+
+    const auto overlapPx = readTopLeftPixel(kHeight, 110, 40);
+    HOLO_EXPECT(overlapPx[0] >= 120 && overlapPx[0] <= 136);
 }

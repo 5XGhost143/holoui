@@ -46,11 +46,19 @@ inline constexpr GLenum kBlendDstAlpha = 0x80CA;
 inline constexpr GLenum kBlendSrcAlpha = 0x80CB;
 inline constexpr GLenum kBlendEquationRgb = 0x8009;
 inline constexpr GLenum kBlendEquationAlpha = 0x883D;
+inline constexpr GLenum kFramebuffer = 0x8D40;
+inline constexpr GLenum kReadFramebuffer = 0x8CA8;
+inline constexpr GLenum kDrawFramebuffer = 0x8CA9;
+inline constexpr GLenum kDrawFramebufferBinding = 0x8CA6;
+inline constexpr GLenum kReadFramebufferBinding = 0x8CAA;
+inline constexpr GLenum kColorAttachment0 = 0x8CE0;
+inline constexpr GLenum kFramebufferComplete = 0x8CD5;
 
 struct OpenGLFunctions {
     void (HOLO_GL_APIENTRY* activeTexture)(GLenum texture) = nullptr;
     void (HOLO_GL_APIENTRY* attachShader)(GLuint program, GLuint shader) = nullptr;
     void (HOLO_GL_APIENTRY* bindBuffer)(GLenum target, GLuint buffer) = nullptr;
+    void (HOLO_GL_APIENTRY* bindFramebuffer)(GLenum target, GLuint framebuffer) = nullptr;
     void (HOLO_GL_APIENTRY* bindVertexArray)(GLuint array) = nullptr;
     void (HOLO_GL_APIENTRY* blendEquation)(GLenum mode) = nullptr;
     void (HOLO_GL_APIENTRY* blendEquationSeparate)(GLenum modeRGB, GLenum modeAlpha) = nullptr;
@@ -64,10 +72,12 @@ struct OpenGLFunctions {
         GLsizeiptr size,
         const void* data,
         GLenum usage) = nullptr;
+    GLenum (HOLO_GL_APIENTRY* checkFramebufferStatus)(GLenum target) = nullptr;
     void (HOLO_GL_APIENTRY* compileShader)(GLuint shader) = nullptr;
     GLuint (HOLO_GL_APIENTRY* createProgram)() = nullptr;
     GLuint (HOLO_GL_APIENTRY* createShader)(GLenum type) = nullptr;
     void (HOLO_GL_APIENTRY* deleteBuffers)(GLsizei n, const GLuint* buffers) = nullptr;
+    void (HOLO_GL_APIENTRY* deleteFramebuffers)(GLsizei n, const GLuint* framebuffers) = nullptr;
     void (HOLO_GL_APIENTRY* deleteProgram)(GLuint program) = nullptr;
     void (HOLO_GL_APIENTRY* deleteShader)(GLuint shader) = nullptr;
     void (HOLO_GL_APIENTRY* deleteVertexArrays)(GLsizei n, const GLuint* arrays) = nullptr;
@@ -79,7 +89,14 @@ struct OpenGLFunctions {
         const void* indices,
         GLint basevertex) = nullptr;
     void (HOLO_GL_APIENTRY* enableVertexAttribArray)(GLuint index) = nullptr;
+    void (HOLO_GL_APIENTRY* framebufferTexture2D)(
+        GLenum target,
+        GLenum attachment,
+        GLenum textarget,
+        GLuint texture,
+        GLint level) = nullptr;
     void (HOLO_GL_APIENTRY* genBuffers)(GLsizei n, GLuint* buffers) = nullptr;
+    void (HOLO_GL_APIENTRY* genFramebuffers)(GLsizei n, GLuint* framebuffers) = nullptr;
     void (HOLO_GL_APIENTRY* genVertexArrays)(GLsizei n, GLuint* arrays) = nullptr;
     GLint (HOLO_GL_APIENTRY* getAttribLocation)(GLuint program, const GLchar* name) = nullptr;
     void (HOLO_GL_APIENTRY* getProgramiv)(GLuint program, GLenum pname, GLint* params) = nullptr;
@@ -93,6 +110,12 @@ struct OpenGLFunctions {
         const GLint* length) = nullptr;
     void (HOLO_GL_APIENTRY* uniform1i)(GLint location, GLint v0) = nullptr;
     void (HOLO_GL_APIENTRY* uniform2f)(GLint location, GLfloat v0, GLfloat v1) = nullptr;
+    void (HOLO_GL_APIENTRY* uniform4f)(
+        GLint location,
+        GLfloat v0,
+        GLfloat v1,
+        GLfloat v2,
+        GLfloat v3) = nullptr;
     void (HOLO_GL_APIENTRY* useProgram)(GLuint program) = nullptr;
     void (HOLO_GL_APIENTRY* vertexAttribPointer)(
         GLuint index,
