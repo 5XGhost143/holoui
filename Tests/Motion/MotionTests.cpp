@@ -1,0 +1,121 @@
+#include "Core/Holo.h"
+#include "TestRegistry.h"
+
+#include <cmath>
+
+HOLO_TEST(Evaluate_WhenEasingPresetsCubicBezierAndSpringQueried_RespectsEndpointsAndCurvature) {
+    const holo::EasingCurve easeOut(holo::EaseOut);
+    const holo::EasingCurve custom = holo::cubicBezier(0.0f, 0.0f, 0.2f, 1.0f);
+    const holo::EasingCurve bouncy = holo::spring(260.0f, 12.0f);
+
+    HOLO_EXPECT_NEAR(easeOut.evaluate(0.0f), 0.0f, 0.001f);
+    HOLO_EXPECT_NEAR(easeOut.evaluate(1.0f), 1.0f, 0.001f);
+    HOLO_EXPECT(easeOut.evaluate(0.5f) > 0.5f);
+
+    HOLO_EXPECT_NEAR(custom.evaluate(0.0f), 0.0f, 0.001f);
+    HOLO_EXPECT_NEAR(custom.evaluate(1.0f), 1.0f, 0.001f);
+    HOLO_EXPECT(custom.evaluate(0.3f) > 0.45f);
+
+    HOLO_EXPECT_NEAR(bouncy.evaluate(0.0f), 0.0f, 0.001f);
+    HOLO_EXPECT_NEAR(bouncy.evaluate(1.0f), 1.0f, 0.001f);
+    HOLO_EXPECT(bouncy.evaluate(0.21f) > 1.05f);
+}
+
+HOLO_TEST(Step_WhenTransitionActive_InterpolatesBackgroundAndScaleSmoothlyOverFrames) {
+    holo::Context ui;
+    bool highlighted = false;
+
+    auto runFrame = [&](float dt) -> holo::ComputedStyle {
+        ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, dt);
+        const auto boxStyle = holo::style()
+            .width(120)
+            .height(60)
+            .background(highlighted ? "#ff0000" : "#0000ff")
+            .scale(highlighted ? 1.2f : 1.0f)
+            .transition(0.4f, holo::Linear);
+        holo::box(boxStyle);
+        holo::end();
+        ui.endFrame();
+        return ui.layout().node(0).computed;
+    };
+
+    const holo::ComputedStyle initial = runFrame(0.1f);
+    HOLO_EXPECT_NEAR(initial.background.startColor.b, 1.0f, 0.01f);
+    HOLO_EXPECT_NEAR(initial.scale.x, 1.0f, 0.01f);
+
+    highlighted = true;
+    const holo::ComputedStyle halfway = runFrame(0.2f);
+    HOLO_EXPECT_NEAR(halfway.background.startColor.r, 0.5f, 0.03f);
+    HOLO_EXPECT_NEAR(halfway.background.startColor.b, 0.5f, 0.03f);
+    HOLO_EXPECT_NEAR(halfway.scale.x, 1.1f, 0.02f);
+
+    const holo::ComputedStyle settled = runFrame(0.3f);
+    HOLO_EXPECT_NEAR(settled.background.startColor.r, 1.0f, 0.01f);
+    HOLO_EXPECT_NEAR(settled.scale.x, 1.2f, 0.01f);
+}
+
+HOLO_TEST(Step_WhenInfiniteKeyframesConfigured_LoopsOpacityAndTransformAcrossStops) {
+    holo::Context ui;
+    const auto pulse = holo::keyframes()
+        .at(0.0f, holo::style().opacity(1.0f).translate(0, 0))
+        .at(0.5f, holo::style().opacity(0.2f).translate(20, 0))
+        .at(1.0f, holo::style().opacity(1.0f).translate(0, 0));
+
+    auto runFrame = [&](float dt) -> holo::ComputedStyle {
+        ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, dt);
+        holo::box(
+            holo::style()
+                .width(80)
+                .height(80)
+                .animation(pulse, 1.0f, holo::Infinite, holo::Linear));
+        holo::end();
+        ui.endFrame();
+        return ui.layout().node(0).computed;
+    };
+
+    const holo::ComputedStyle atZero = runFrame(0.5f);
+    HOLO_EXPECT_NEAR(atZero.opacity, 1.0f, 0.02f);
+    HOLO_EXPECT_NEAR(atZero.translate.x, 0.0f, 0.1f);
+
+    const holo::ComputedStyle atHalf = runFrame(0.75f);
+    HOLO_EXPECT_NEAR(atHalf.opacity, 0.2f, 0.02f);
+    HOLO_EXPECT_NEAR(atHalf.translate.x, 20.0f, 0.1f);
+
+    const holo::ComputedStyle loopedQuarter = runFrame(0.25f);
+    HOLO_EXPECT(loopedQuarter.opacity > 0.55f && loopedQuarter.opacity < 0.65f);
+    HOLO_EXPECT(loopedQuarter.translate.x > 9.0f && loopedQuarter.translate.x < 11.0f);
+}
+
+HOLO_TEST(EmitLayoutNode_WhenRotated45Degrees_TransformsQuadVerticesAroundOrigin) {
+    holo::Context ui;
+    ui.beginFrame(400.0f, 400.0f, 0.0f, 0.0f, false);
+    holo::box(
+        holo::style()
+            .position(holo::Absolute)
+            .left(100)
+            .top(100)
+            .width(100)
+            .height(40)
+            .background("#4a8cff")
+            .rotate(90.0f)
+            .origin(holo::Center));
+    holo::end();
+    ui.endFrame();
+
+    const auto verts = ui.drawList().vertices();
+    HOLO_EXPECT(verts.size() == 4);
+
+    float minX = verts[0].position.x;
+    float maxX = verts[0].position.x;
+    float minY = verts[0].position.y;
+    float maxY = verts[0].position.y;
+    for (const holo::DrawVertex& v : verts) {
+        minX = std::fmin(minX, v.position.x);
+        maxX = std::fmax(maxX, v.position.x);
+        minY = std::fmin(minY, v.position.y);
+        maxY = std::fmax(maxY, v.position.y);
+    }
+
+    HOLO_EXPECT_NEAR((maxX - minX), 44.0f, 0.5f);
+    HOLO_EXPECT_NEAR((maxY - minY), 104.0f, 0.5f);
+}

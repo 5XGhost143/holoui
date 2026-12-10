@@ -36,3 +36,22 @@ HOLO_TEST(AddFilledRect_WhenCompletelyOutsideClip_SkipsGeometry) {
     HOLO_EXPECT(list.isEmpty());
     HOLO_EXPECT(list.commands().empty());
 }
+
+HOLO_TEST(AddStyledBox_WhenOuterShadowFillBorderAndInsetShadowPresent_BatchesAllQuadsInOneCommand) {
+    holo::DrawList list;
+    list.setViewportBounds(holo::Rect(0.0f, 0.0f, 800.0f, 600.0f));
+
+    holo::ShapeStyle style;
+    style.background = holo::linearGradient(90.0f, "#4a8cff", "#a855f7");
+    style.radii = holo::CornerRadii(16.0f);
+    style.borderWidth = 2.0f;
+    style.borderColor = holo::Color::fromHex("#ffffff");
+    style.outerShadow = holo::Shadow(0.0f, 6.0f, 16.0f, holo::rgba(0, 0, 0, 0.5f));
+    style.insetShadow = holo::Shadow(0.0f, 2.0f, 4.0f, holo::rgba(0, 0, 0, 0.4f), 0.0f, true);
+
+    list.addStyledBox(holo::Rect(100.0f, 100.0f, 240.0f, 120.0f), style);
+
+    HOLO_EXPECT(list.vertices().size() == 12);
+    HOLO_EXPECT(list.indices().size() == 18);
+    HOLO_EXPECT(list.commands().size() == 1);
+}

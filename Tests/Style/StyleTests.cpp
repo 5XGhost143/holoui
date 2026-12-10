@@ -1,0 +1,140 @@
+#include "Core/Holo.h"
+#include "TestRegistry.h"
+
+HOLO_TEST(Resolve_WhenUnitsCalcClampMinAndMaxCombined_ComputesExactPixelValues) {
+    holo::Context ui;
+    ui.setRootFontSize(16.0f);
+    ui.beginFrame(1000.0f, 800.0f, 0.0f, 0.0f, false);
+
+    const auto boxStyle = holo::style()
+        .width(holo::calc(holo::percent(100) - 40))
+        .height(holo::min(holo::vh(50), 320))
+        .maxWidth(holo::max(500, holo::vw(60)))
+        .fontSize(holo::clamp(14, holo::vw(2), 22))
+        .padding(holo::rem(1.5f), holo::em(2.0f))
+        .margin(0, holo::Auto);
+
+    const holo::ComputedStyle computed = ui.resolveStyle(boxStyle, nullptr, holo::Vec2(640.0f, 500.0f));
+    ui.endFrame();
+
+    HOLO_EXPECT(computed.width.has_value());
+    HOLO_EXPECT_NEAR(*computed.width, 600.0f, 0.01f);
+    HOLO_EXPECT(computed.height.has_value());
+    HOLO_EXPECT_NEAR(*computed.height, 320.0f, 0.01f);
+    HOLO_EXPECT(computed.maxWidth.has_value());
+    HOLO_EXPECT_NEAR(*computed.maxWidth, 600.0f, 0.01f);
+    HOLO_EXPECT_NEAR(computed.fontSize, 20.0f, 0.01f);
+    HOLO_EXPECT_NEAR(computed.padding.top, 24.0f, 0.01f);
+    HOLO_EXPECT_NEAR(computed.padding.left, 40.0f, 0.01f);
+    HOLO_EXPECT(computed.marginLeftAuto && computed.marginRightAuto);
+    HOLO_EXPECT(!computed.marginTopAuto && !computed.marginBottomAuto);
+}
+
+HOLO_TEST(Chaining_WhenDerivedFromBaseStyle_PreservesBaseAndOverridesTargetProperties) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    const auto primary = holo::style()
+        .background("#4a8cff")
+        .radius(8)
+        .padding(12)
+        .paddingInline(20);
+    const auto danger = primary.background("#ef4444");
+
+    const holo::ComputedStyle primaryComp = ui.resolveStyle(primary);
+    const holo::ComputedStyle dangerComp = ui.resolveStyle(danger);
+    ui.endFrame();
+
+    HOLO_EXPECT(primaryComp.background.startColor == holo::Color::fromHex("#4a8cff"));
+    HOLO_EXPECT(dangerComp.background.startColor == holo::Color::fromHex("#ef4444"));
+    HOLO_EXPECT_NEAR(dangerComp.radii.topLeft, 8.0f, 0.01f);
+    HOLO_EXPECT_NEAR(dangerComp.padding.top, 12.0f, 0.01f);
+    HOLO_EXPECT_NEAR(dangerComp.padding.left, 20.0f, 0.01f);
+    HOLO_EXPECT_NEAR(dangerComp.padding.right, 20.0f, 0.01f);
+}
+
+HOLO_TEST(Resolve_WhenChildResolvedAgainstParent_InheritsTypographyAndColorButNotBoxBackground) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    const auto parentDecl = holo::style()
+        .background("#1e1e2e")
+        .radius(16)
+        .font("Inter")
+        .fontSize(20)
+        .fontWeight(600)
+        .color("#cbd5e1")
+        .textAlign(holo::Center);
+
+    const auto childDecl = holo::style().fontSize(holo::em(1.5f));
+
+    const holo::ComputedStyle parentComp = ui.resolveStyle(parentDecl);
+    const holo::ComputedStyle childComp = ui.resolveStyle(childDecl, &parentComp);
+    ui.endFrame();
+
+    HOLO_EXPECT(childComp.fontFamily == "Inter");
+    HOLO_EXPECT_NEAR(childComp.fontSize, 30.0f, 0.01f);
+    HOLO_EXPECT(childComp.fontWeight == 600);
+    HOLO_EXPECT(childComp.textColor == holo::Color::fromHex("#cbd5e1"));
+    HOLO_EXPECT(childComp.textAlign == holo::TextAlign::Center);
+    HOLO_EXPECT(!childComp.background.isVisible());
+    HOLO_EXPECT(childComp.radii.isZero());
+}
+
+HOLO_TEST(VariablesAndThemes_WhenSwitchedBetweenDarkAndLight_UpdatesVarAndLightDarkValues) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    holo::setVar("brand", "#4a8cff");
+    holo::setVar("corner", 14);
+
+    const auto card = holo::style()
+        .background(holo::lightDark("#ffffff", "#1e1e2e"))
+        .borderColor(holo::var("brand"))
+        .radius(holo::var("corner"));
+
+    holo::setTheme(holo::Dark);
+    const holo::ComputedStyle darkComp = ui.resolveStyle(card);
+    HOLO_EXPECT(darkComp.background.startColor == holo::Color::fromHex("#1e1e2e"));
+    HOLO_EXPECT(darkComp.borderColor == holo::Color::fromHex("#4a8cff"));
+    HOLO_EXPECT_NEAR(darkComp.radii.topLeft, 14.0f, 0.01f);
+
+    holo::setTheme(holo::Light);
+    holo::setVar("brand", "#22c55e");
+    const holo::ComputedStyle lightComp = ui.resolveStyle(card);
+    ui.endFrame();
+
+    HOLO_EXPECT(lightComp.background.startColor == holo::Color::fromHex("#ffffff"));
+    HOLO_EXPECT(lightComp.borderColor == holo::Color::fromHex("#22c55e"));
+}
+
+HOLO_TEST(StatesAndConditions_WhenPseudoStatesAndContainerQueriesMatch_AppliesOverrides) {
+    holo::Context ui;
+    ui.beginFrame(1200.0f, 800.0f, 0.0f, 0.0f, false);
+
+    const auto interactive = holo::style()
+        .flex(holo::Row)
+        .background("#4a8cff")
+        .border(1, "#333333")
+        .hover(holo::style().background("#5a9cff"))
+        .active(holo::style().scale(0.97f))
+        .when(holo::hasFocusedChild, holo::style().borderColor("#22c55e"))
+        .when(holo::widthBelow(500), holo::style().flex(holo::Column));
+
+    holo::StyleResolveContext eval;
+    eval.parentSize = holo::Vec2(420.0f, 300.0f);
+    eval.containerWidth = 420.0f;
+    eval.viewportSize = ui.viewportSize();
+    eval.store = &ui.styleStore();
+    eval.hovered = true;
+    eval.active = true;
+    eval.hasFocusedChild = true;
+
+    const holo::ComputedStyle computed = holo::ComputedStyle::resolve(interactive, nullptr, eval);
+    ui.endFrame();
+
+    HOLO_EXPECT(computed.flexDirection == holo::FlexDirection::Column);
+    HOLO_EXPECT(computed.background.startColor == holo::Color::fromHex("#5a9cff"));
+    HOLO_EXPECT(computed.borderColor == holo::Color::fromHex("#22c55e"));
+    HOLO_EXPECT_NEAR(computed.scale.x, 0.97f, 0.001f);
+}

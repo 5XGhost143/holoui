@@ -1,0 +1,20 @@
+#pragma once
+
+#include "Drawing/Brush.h"
+#include "Drawing/Color.h"
+#include "Drawing/Shadow.h"
+#include "Geometry/CornerRadii.h"
+
+namespace holo {
+
+struct ShapeStyle {
+    Brush background = Brush::none();
+    CornerRadii radii;
+    float borderWidth = 0.0f;
+    Color borderColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
+    Shadow outerShadow;
+    Shadow insetShadow;
+    float opacity = 1.0f;
+};
+
+}
