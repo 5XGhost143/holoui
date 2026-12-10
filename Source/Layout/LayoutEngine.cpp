@@ -128,7 +128,16 @@ void LayoutEngine::compute(
             LayoutNode& root = _nodes[static_cast<size_t>(i)];
 
             Rect rootBox(0.0f, 0.0f, viewportSize.x, viewportSize.y);
-            if (root.computed.width.has_value() || root.computed.height.has_value()) {
+            const bool hasExplicitRootPlacement =
+                root.computed.width.has_value() ||
+                root.computed.height.has_value() ||
+                root.computed.positionMode == PositionMode::Absolute ||
+                root.computed.left.has_value() ||
+                root.computed.top.has_value() ||
+                root.computed.right.has_value() ||
+                root.computed.bottom.has_value();
+
+            if (hasExplicitRootPlacement) {
                 const Vec2 measured = measureIntrinsicBorderSize(i, viewportSize.x, viewportSize.y, env);
                 const float w = root.computed.width.value_or(measured.x);
                 const float h = root.computed.height.value_or(measured.y);
@@ -136,6 +145,8 @@ void LayoutEngine::compute(
                 rootBox.height = clampDimension(h, root.computed.minHeight, root.computed.maxHeight);
                 if (root.computed.left.has_value()) {
                     rootBox.x = *root.computed.left;
+                } else if (root.computed.right.has_value()) {
+                    rootBox.x = viewportSize.x - *root.computed.right - rootBox.width;
                 } else if (root.computed.marginLeftAuto && root.computed.marginRightAuto) {
                     rootBox.x = std::max(0.0f, (viewportSize.x - rootBox.width) * 0.5f);
                 } else {
@@ -143,6 +154,8 @@ void LayoutEngine::compute(
                 }
                 if (root.computed.top.has_value()) {
                     rootBox.y = *root.computed.top;
+                } else if (root.computed.bottom.has_value()) {
+                    rootBox.y = viewportSize.y - *root.computed.bottom - rootBox.height;
                 } else {
                     rootBox.y = root.computed.margin.top;
                 }

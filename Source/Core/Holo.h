@@ -36,3 +36,15 @@
 #if defined(HOLO_HAS_OPENGL)
 #include "OpenGL/OpenGLBackend.h"
 #endif
+
+#if defined(HOLO_HAS_VULKAN)
+#include "Vulkan/VulkanBackend.h"
+#endif
+
+#if defined(HOLO_HAS_D3D11)
+#include "D3D11/D3D11Backend.h"
+#endif
+
+#if defined(HOLO_HAS_D3D12)
+#include "D3D12/D3D12Backend.h"
+#endif

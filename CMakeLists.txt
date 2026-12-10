@@ -4,6 +4,8 @@ project(HoloUI VERSION 0.1.0 LANGUAGES CXX)
 set(HOLO_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/Generated")
 file(MAKE_DIRECTORY "${HOLO_GENERATED_INCLUDE_DIR}")
 
+set(HOLO_GENERATED_SHADER_HEADERS "")
+
 function(holo_embed_shader SHADER_REL_PATH CONSTANT_NAME HEADER_REL_PATH)
     set(SHADER_SOURCE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/${SHADER_REL_PATH}")
     set(GENERATED_HEADER_FILE "${HOLO_GENERATED_INCLUDE_DIR}/${HEADER_REL_PATH}")
@@ -24,6 +26,54 @@ function(holo_embed_shader SHADER_REL_PATH CONSTANT_NAME HEADER_REL_PATH)
         "}\n"
     )
     file(WRITE "${GENERATED_HEADER_FILE}" "${HEADER_CONTENT}")
+endfunction()
+
+function(holo_compile_vulkan_shader GLSLC_EXE SHADER_REL_PATH ARRAY_NAME HEADER_REL_PATH)
+    set(SRC_FILE "${CMAKE_CURRENT_SOURCE_DIR}/${SHADER_REL_PATH}")
+    set(SPV_FILE "${HOLO_GENERATED_INCLUDE_DIR}/${HEADER_REL_PATH}.spv")
+    set(HDR_FILE "${HOLO_GENERATED_INCLUDE_DIR}/${HEADER_REL_PATH}")
+    get_filename_component(SPV_DIR "${SPV_FILE}" DIRECTORY)
+    file(MAKE_DIRECTORY "${SPV_DIR}")
+
+    add_custom_command(
+        OUTPUT "${SPV_FILE}" "${HDR_FILE}"
+        COMMAND "${GLSLC_EXE}" -O "${SRC_FILE}" -o "${SPV_FILE}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT_FILE=${SPV_FILE}"
+            "-DOUTPUT_FILE=${HDR_FILE}"
+            "-DARRAY_NAME=${ARRAY_NAME}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/embed_binary.cmake"
+        DEPENDS "${SRC_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/embed_binary.cmake"
+        VERBATIM
+    )
+
+    set(UPDATED_LIST "${HOLO_GENERATED_SHADER_HEADERS}")
+    list(APPEND UPDATED_LIST "${HDR_FILE}")
+    set(HOLO_GENERATED_SHADER_HEADERS "${UPDATED_LIST}" PARENT_SCOPE)
+endfunction()
+
+function(holo_compile_hlsl_shader FXC_EXE SHADER_REL_PATH ENTRY_POINT PROFILE ARRAY_NAME HEADER_REL_PATH)
+    set(SRC_FILE "${CMAKE_CURRENT_SOURCE_DIR}/${SHADER_REL_PATH}")
+    set(DXBC_FILE "${HOLO_GENERATED_INCLUDE_DIR}/${HEADER_REL_PATH}.dxbc")
+    set(HDR_FILE "${HOLO_GENERATED_INCLUDE_DIR}/${HEADER_REL_PATH}")
+    get_filename_component(DXBC_DIR "${DXBC_FILE}" DIRECTORY)
+    file(MAKE_DIRECTORY "${DXBC_DIR}")
+
+    add_custom_command(
+        OUTPUT "${DXBC_FILE}" "${HDR_FILE}"
+        COMMAND "${FXC_EXE}" /nologo /O3 /T "${PROFILE}" /E "${ENTRY_POINT}" /Fo "${DXBC_FILE}" "${SRC_FILE}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT_FILE=${DXBC_FILE}"
+            "-DOUTPUT_FILE=${HDR_FILE}"
+            "-DARRAY_NAME=${ARRAY_NAME}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/embed_binary.cmake"
+        DEPENDS "${SRC_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/Scripts/embed_binary.cmake"
+        VERBATIM
+    )
+
+    set(UPDATED_LIST "${HOLO_GENERATED_SHADER_HEADERS}")
+    list(APPEND UPDATED_LIST "${HDR_FILE}")
+    set(HOLO_GENERATED_SHADER_HEADERS "${UPDATED_LIST}" PARENT_SCOPE)
 endfunction()
 
 set(HOLO_CORE_SOURCES
@@ -61,87 +111,76 @@ if(WIN32)
         HOLO_HAS_D3D11
         HOLO_HAS_D3D12
     )
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/OpenGL/OpenGLBackend.cpp")
-        find_package(OpenGL REQUIRED)
-        holo_embed_shader(
-            "Source/Shader/OpenGL/UI.vert"
-            "kOpenGLUIVertexShader"
-            "Shader/OpenGL/UIVert.h"
-        )
-        holo_embed_shader(
-            "Source/Shader/OpenGL/UI.frag"
-            "kOpenGLUIFragmentShader"
-            "Shader/OpenGL/UIFrag.h"
-        )
-        holo_embed_shader(
-            "Source/Shader/OpenGL/Effect.vert"
-            "kOpenGLEffectVertexShader"
-            "Shader/OpenGL/EffectVert.h"
-        )
-        holo_embed_shader(
-            "Source/Shader/OpenGL/Effect.frag"
-            "kOpenGLEffectFragmentShader"
-            "Shader/OpenGL/EffectFrag.h"
-        )
-        list(APPEND HOLO_BACKEND_SOURCES
-            Source/OpenGL/OpenGLBackend.cpp
-            Source/OpenGL/OpenGLFunctions.cpp
-        )
-        list(APPEND HOLO_BACKEND_LIBS OpenGL::GL)
+
+    find_package(OpenGL REQUIRED)
+    holo_embed_shader("Source/Shader/OpenGL/UI.vert" "kOpenGLUIVertexShader" "Shader/OpenGL/UIVert.h")
+    holo_embed_shader("Source/Shader/OpenGL/UI.frag" "kOpenGLUIFragmentShader" "Shader/OpenGL/UIFrag.h")
+    holo_embed_shader("Source/Shader/OpenGL/Effect.vert" "kOpenGLEffectVertexShader" "Shader/OpenGL/EffectVert.h")
+    holo_embed_shader("Source/Shader/OpenGL/Effect.frag" "kOpenGLEffectFragmentShader" "Shader/OpenGL/EffectFrag.h")
+    list(APPEND HOLO_BACKEND_SOURCES
+        Source/OpenGL/OpenGLBackend.cpp
+        Source/OpenGL/OpenGLFunctions.cpp
+    )
+    list(APPEND HOLO_BACKEND_LIBS OpenGL::GL)
+
+    find_package(Vulkan REQUIRED COMPONENTS glslc)
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/UI.vert" "kVulkanUIVertSpv" "Shader/Vulkan/UIVertSpv.h")
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/UI.frag" "kVulkanUIFragSpv" "Shader/Vulkan/UIFragSpv.h")
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/Effect.vert" "kVulkanEffectVertSpv" "Shader/Vulkan/EffectVertSpv.h")
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/Effect.frag" "kVulkanEffectFragSpv" "Shader/Vulkan/EffectFragSpv.h")
+    list(APPEND HOLO_BACKEND_SOURCES Source/Vulkan/VulkanBackend.cpp)
+    list(APPEND HOLO_BACKEND_LIBS Vulkan::Vulkan)
+
+    file(GLOB HOLO_WINSDK_FXC_CANDIDATES "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/fxc.exe")
+    list(SORT HOLO_WINSDK_FXC_CANDIDATES ORDER DESCENDING)
+    find_program(HOLO_FXC_EXECUTABLE NAMES fxc HINTS ${HOLO_WINSDK_FXC_CANDIDATES})
+    if(NOT HOLO_FXC_EXECUTABLE AND HOLO_WINSDK_FXC_CANDIDATES)
+        list(GET HOLO_WINSDK_FXC_CANDIDATES 0 HOLO_FXC_EXECUTABLE)
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/Vulkan/VulkanBackend.cpp")
-        find_package(Vulkan REQUIRED)
-        list(APPEND HOLO_BACKEND_SOURCES Source/Vulkan/VulkanBackend.cpp)
-        list(APPEND HOLO_BACKEND_LIBS Vulkan::Vulkan)
+    if(NOT HOLO_FXC_EXECUTABLE)
+        message(FATAL_ERROR "Windows SDK fxc.exe not found")
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/D3D11/D3D11Backend.cpp")
-        list(APPEND HOLO_BACKEND_SOURCES Source/D3D11/D3D11Backend.cpp)
-        list(APPEND HOLO_BACKEND_LIBS d3d11 dxgi d3dcompiler)
-    endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/D3D12/D3D12Backend.cpp")
-        list(APPEND HOLO_BACKEND_SOURCES Source/D3D12/D3D12Backend.cpp)
-        list(APPEND HOLO_BACKEND_LIBS d3d12 dxgi d3dcompiler)
-    endif()
+
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D11/UI.hlsl" "vsMain" "vs_5_0" "kD3D11UIVsDxbc" "Shader/D3D11/UIVsDxbc.h")
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D11/UI.hlsl" "psMain" "ps_5_0" "kD3D11UIPsDxbc" "Shader/D3D11/UIPsDxbc.h")
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D11/Effect.hlsl" "vsMain" "vs_5_0" "kD3D11EffectVsDxbc" "Shader/D3D11/EffectVsDxbc.h")
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D11/Effect.hlsl" "psMain" "ps_5_0" "kD3D11EffectPsDxbc" "Shader/D3D11/EffectPsDxbc.h")
+    list(APPEND HOLO_BACKEND_SOURCES Source/D3D11/D3D11Backend.cpp)
+    list(APPEND HOLO_BACKEND_LIBS d3d11 dxgi)
+
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D12/UI.hlsl" "vsMain" "vs_5_0" "kD3D12UIVsDxbc" "Shader/D3D12/UIVsDxbc.h")
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D12/UI.hlsl" "psMain" "ps_5_0" "kD3D12UIPsDxbc" "Shader/D3D12/UIPsDxbc.h")
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D12/Effect.hlsl" "vsMain" "vs_5_0" "kD3D12EffectVsDxbc" "Shader/D3D12/EffectVsDxbc.h")
+    holo_compile_hlsl_shader("${HOLO_FXC_EXECUTABLE}" "Source/Shader/D3D12/Effect.hlsl" "psMain" "ps_5_0" "kD3D12EffectPsDxbc" "Shader/D3D12/EffectPsDxbc.h")
+    list(APPEND HOLO_BACKEND_SOURCES Source/D3D12/D3D12Backend.cpp)
+    list(APPEND HOLO_BACKEND_LIBS d3d12 dxgi)
 elseif(UNIX AND NOT APPLE)
     list(APPEND HOLO_BACKEND_DEFS HOLO_PLATFORM_LINUX HOLO_HAS_OPENGL HOLO_HAS_VULKAN)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/OpenGL/OpenGLBackend.cpp")
-        find_package(OpenGL REQUIRED)
-        holo_embed_shader(
-            "Source/Shader/OpenGL/UI.vert"
-            "kOpenGLUIVertexShader"
-            "Shader/OpenGL/UIVert.h"
-        )
-        holo_embed_shader(
-            "Source/Shader/OpenGL/UI.frag"
-            "kOpenGLUIFragmentShader"
-            "Shader/OpenGL/UIFrag.h"
-        )
-        holo_embed_shader(
-            "Source/Shader/OpenGL/Effect.vert"
-            "kOpenGLEffectVertexShader"
-            "Shader/OpenGL/EffectVert.h"
-        )
-        holo_embed_shader(
-            "Source/Shader/OpenGL/Effect.frag"
-            "kOpenGLEffectFragmentShader"
-            "Shader/OpenGL/EffectFrag.h"
-        )
-        list(APPEND HOLO_BACKEND_SOURCES
-            Source/OpenGL/OpenGLBackend.cpp
-            Source/OpenGL/OpenGLFunctions.cpp
-        )
-        list(APPEND HOLO_BACKEND_LIBS OpenGL::GL)
-    endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/Vulkan/VulkanBackend.cpp")
-        find_package(Vulkan REQUIRED)
-        list(APPEND HOLO_BACKEND_SOURCES Source/Vulkan/VulkanBackend.cpp)
-        list(APPEND HOLO_BACKEND_LIBS Vulkan::Vulkan)
-    endif()
+
+    find_package(OpenGL REQUIRED)
+    holo_embed_shader("Source/Shader/OpenGL/UI.vert" "kOpenGLUIVertexShader" "Shader/OpenGL/UIVert.h")
+    holo_embed_shader("Source/Shader/OpenGL/UI.frag" "kOpenGLUIFragmentShader" "Shader/OpenGL/UIFrag.h")
+    holo_embed_shader("Source/Shader/OpenGL/Effect.vert" "kOpenGLEffectVertexShader" "Shader/OpenGL/EffectVert.h")
+    holo_embed_shader("Source/Shader/OpenGL/Effect.frag" "kOpenGLEffectFragmentShader" "Shader/OpenGL/EffectFrag.h")
+    list(APPEND HOLO_BACKEND_SOURCES
+        Source/OpenGL/OpenGLBackend.cpp
+        Source/OpenGL/OpenGLFunctions.cpp
+    )
+    list(APPEND HOLO_BACKEND_LIBS OpenGL::GL)
+
+    find_package(Vulkan REQUIRED COMPONENTS glslc)
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/UI.vert" "kVulkanUIVertSpv" "Shader/Vulkan/UIVertSpv.h")
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/UI.frag" "kVulkanUIFragSpv" "Shader/Vulkan/UIFragSpv.h")
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/Effect.vert" "kVulkanEffectVertSpv" "Shader/Vulkan/EffectVertSpv.h")
+    holo_compile_vulkan_shader("${Vulkan_GLSLC_EXECUTABLE}" "Source/Shader/Vulkan/Effect.frag" "kVulkanEffectFragSpv" "Shader/Vulkan/EffectFragSpv.h")
+    list(APPEND HOLO_BACKEND_SOURCES Source/Vulkan/VulkanBackend.cpp)
+    list(APPEND HOLO_BACKEND_LIBS Vulkan::Vulkan)
 endif()
 
 add_library(HoloUI STATIC
     ${HOLO_CORE_SOURCES}
     ${HOLO_BACKEND_SOURCES}
+    ${HOLO_GENERATED_SHADER_HEADERS}
 )
 
 add_library(holo::HoloUI ALIAS HoloUI)
@@ -163,26 +202,39 @@ if(HOLO_BACKEND_LIBS)
 endif()
 
 if(MSVC)
-    target_compile_options(HoloUI PRIVATE /W4 /WX /permissive- /EHsc)
+    set(HOLO_WARNING_FLAGS /W4 /WX /permissive- /EHsc)
+elseif(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(HOLO_WARNING_FLAGS -Wall -Wextra -Wpedantic -Werror -Wno-language-extension-token)
 else()
-    target_compile_options(HoloUI PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    set(HOLO_WARNING_FLAGS -Wall -Wextra -Wpedantic -Werror)
 endif()
 
+target_compile_options(HoloUI PRIVATE ${HOLO_WARNING_FLAGS})
+
 if(PROJECT_IS_TOP_LEVEL)
-    add_executable(HoloDemo main.cpp)
-    target_link_libraries(HoloDemo PRIVATE HoloUI)
-    if(WIN32)
-        target_link_libraries(HoloDemo PRIVATE user32 gdi32)
-    elseif(UNIX AND NOT APPLE)
+    if(UNIX AND NOT APPLE)
         find_package(X11 REQUIRED)
-        target_link_libraries(HoloDemo PRIVATE ${X11_LIBRARIES})
-        target_include_directories(HoloDemo PRIVATE ${X11_INCLUDE_DIR})
     endif()
-    set_target_properties(HoloDemo PROPERTIES CXX_EXTENSIONS OFF)
-    if(MSVC)
-        target_compile_options(HoloDemo PRIVATE /W4 /WX /permissive- /EHsc)
-    else()
-        target_compile_options(HoloDemo PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+    function(holo_add_example TARGET_NAME SOURCE_REL_PATH)
+        add_executable(${TARGET_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE_REL_PATH}")
+        target_link_libraries(${TARGET_NAME} PRIVATE HoloUI)
+        if(WIN32)
+            target_link_libraries(${TARGET_NAME} PRIVATE user32 gdi32)
+        elseif(UNIX AND NOT APPLE)
+            target_link_libraries(${TARGET_NAME} PRIVATE ${X11_LIBRARIES})
+            target_include_directories(${TARGET_NAME} PRIVATE ${X11_INCLUDE_DIR})
+        endif()
+        set_target_properties(${TARGET_NAME} PROPERTIES CXX_EXTENSIONS OFF)
+        target_compile_options(${TARGET_NAME} PRIVATE ${HOLO_WARNING_FLAGS})
+    endfunction()
+
+    holo_add_example(HoloShowcase "examples/Showcase.cpp")
+    holo_add_example(HoloExampleOpenGL "examples/OpenGLMinimal.cpp")
+    holo_add_example(HoloExampleVulkan "examples/VulkanMinimal.cpp")
+    if(WIN32)
+        holo_add_example(HoloExampleD3D11 "examples/D3D11Minimal.cpp")
+        holo_add_example(HoloExampleD3D12 "examples/D3D12Minimal.cpp")
     endif()
 
     enable_testing()
@@ -203,11 +255,7 @@ if(PROJECT_IS_TOP_LEVEL)
         endif()
         target_include_directories(HoloTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Tests)
         set_target_properties(HoloTests PROPERTIES CXX_EXTENSIONS OFF)
-        if(MSVC)
-            target_compile_options(HoloTests PRIVATE /W4 /WX /permissive- /EHsc)
-        else()
-            target_compile_options(HoloTests PRIVATE -Wall -Wextra -Wpedantic -Werror)
-        endif()
+        target_compile_options(HoloTests PRIVATE ${HOLO_WARNING_FLAGS})
         add_test(NAME HoloTests COMMAND HoloTests)
     endif()
 endif()
