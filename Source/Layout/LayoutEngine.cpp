@@ -7,9 +7,7 @@
 #include <numeric>
 
 namespace holo {
-
 namespace {
-
 float clampDimension(float value, float minVal, const std::optional<float>& maxVal) {
     float result = std::max(minVal, value);
     if (maxVal.has_value()) {
@@ -49,7 +47,6 @@ bool measuresMatch(const TextStyle& a, const TextStyle& b) {
         a.balance == b.balance &&
         a.fontFamily == b.fontFamily;
 }
-
 }
 
 const Style& LayoutEngine::effectiveDeclaration(NodeId id) {
@@ -300,6 +297,20 @@ Vec2 LayoutEngine::computeIntrinsicBorderSize(
         return Vec2(0.0f, 0.0f);
     }
 
+    const float probeW = current.computed.width.value_or(availableWidth);
+    const float probeH = current.computed.height.value_or(availableHeight);
+    if ((probeW > 0.0f || probeH > 0.0f) && !effectiveDeclaration(id)._conditionalRules.empty()) {
+        const Vec2 parentRef = current.parent != kInvalidNode
+            ? _resolveStates[static_cast<size_t>(id)].parentSize
+            : env.viewportSize;
+        resolveNodeStyle(
+            id,
+            parentRef,
+            probeW > 0.0f ? probeW : parentRef.x,
+            probeH > 0.0f ? probeH : parentRef.y,
+            env);
+    }
+
     const float frameW = horizontalFrameThickness(current.computed);
     const float frameH = verticalFrameThickness(current.computed);
 
@@ -318,16 +329,50 @@ Vec2 LayoutEngine::computeIntrinsicBorderSize(
     }
 
     if (!current.children.empty()) {
-        float accumWidth = 0.0f;
-        float accumHeight = 0.0f;
-        int flowCount = 0;
-
         const Vec2 childParentHint(
             contentMaxWidth > 0.0f ? contentMaxWidth : availableWidth,
             availableHeight > 0.0f ? std::max(0.0f, availableHeight - frameH) : 0.0f);
 
+        std::vector<Vec2> childOuters;
+        std::vector<int> childColSpans;
+        childOuters.reserve(current.children.size());
+        childColSpans.reserve(current.children.size());
+
+        const bool isGrid = current.computed.display == DisplayMode::Grid;
+        int gridCols = 1;
+        float gridCellHintW = childParentHint.x;
+        if (isGrid) {
+            const GridTemplate tmpl = current.computed.gridColumns.value_or(repeat(1, fr(1.0f)));
+            if (tmpl.autoFill) {
+                LengthEvalContext eval;
+                eval.parentExtent = contentMaxWidth;
+                eval.fontSize = current.computed.fontSize;
+                eval.rootFontSize = env.rootFontSize;
+                eval.viewportSize = env.viewportSize;
+                eval.store = env.store;
+                const float minTrack = std::max(1.0f, tmpl.repeatedTrack.minLength.resolve(eval, 160.0f));
+                if (contentMaxWidth > minTrack) {
+                    const float colGap = current.computed.columnGap;
+                    gridCols = std::max(
+                        1,
+                        static_cast<int>(std::floor((contentMaxWidth + colGap) / (minTrack + colGap))));
+                }
+            } else if (!tmpl.tracks.empty()) {
+                gridCols = static_cast<int>(tmpl.tracks.size());
+            }
+            if (contentMaxWidth > 0.0f && gridCols > 0) {
+                const float gaps = gridCols > 1
+                    ? current.computed.columnGap * static_cast<float>(gridCols - 1)
+                    : 0.0f;
+                gridCellHintW = std::max(0.0f, (contentMaxWidth - gaps) / static_cast<float>(gridCols));
+            }
+        }
+
         for (NodeId childId : current.children) {
-            resolveNodeStyle(childId, childParentHint, childParentHint.x, childParentHint.y, env);
+            const Vec2 resolveHint(
+                isGrid ? gridCellHintW : childParentHint.x,
+                childParentHint.y);
+            resolveNodeStyle(childId, resolveHint, resolveHint.x, resolveHint.y, env);
             const LayoutNode& child = _nodes[static_cast<size_t>(childId)];
             if (!child.computed.visible ||
                 child.computed.display == DisplayMode::None ||
@@ -335,30 +380,104 @@ Vec2 LayoutEngine::computeIntrinsicBorderSize(
                 continue;
             }
 
+            int span = 1;
+            if (isGrid && child.computed.columnStart > 0 &&
+                child.computed.columnEnd > child.computed.columnStart) {
+                span = std::min(gridCols, child.computed.columnEnd - child.computed.columnStart);
+            }
+            const float probeChildW = isGrid
+                ? (gridCellHintW * static_cast<float>(span) +
+                    current.computed.columnGap * static_cast<float>(std::max(0, span - 1)))
+                : childParentHint.x;
+
             const Vec2 childBorder = measureIntrinsicBorderSize(
                 childId,
-                childParentHint.x,
+                probeChildW,
                 childParentHint.y,
                 env);
-            const float outerW = childBorder.x + child.computed.margin.horizontal();
-            const float outerH = childBorder.y + child.computed.margin.vertical();
-
-            if (current.computed.display == DisplayMode::Flex &&
-                current.computed.flexDirection == FlexDirection::Row) {
-                accumWidth += outerW;
-                accumHeight = std::max(accumHeight, outerH);
-            } else {
-                accumWidth = std::max(accumWidth, outerW);
-                accumHeight += outerH;
-            }
-            flowCount += 1;
+            childOuters.push_back(Vec2(
+                childBorder.x + child.computed.margin.horizontal(),
+                childBorder.y + child.computed.margin.vertical()));
+            childColSpans.push_back(span);
         }
 
-        if (flowCount > 1 && current.computed.display == DisplayMode::Flex) {
-            if (current.computed.flexDirection == FlexDirection::Row) {
-                accumWidth += current.computed.columnGap * static_cast<float>(flowCount - 1);
+        float accumWidth = 0.0f;
+        float accumHeight = 0.0f;
+        if (isGrid && !childOuters.empty()) {
+            int colCursor = 0;
+            float rowMaxH = 0.0f;
+            float rowW = 0.0f;
+            int rowCount = 0;
+            for (size_t i = 0; i < childOuters.size(); i++) {
+                const int span = childColSpans[i];
+                if (colCursor > 0 && colCursor + span > gridCols) {
+                    accumWidth = std::max(accumWidth, rowW);
+                    accumHeight += rowMaxH;
+                    rowCount += 1;
+                    colCursor = 0;
+                    rowMaxH = 0.0f;
+                    rowW = 0.0f;
+                }
+                if (colCursor > 0) {
+                    rowW += current.computed.columnGap;
+                }
+                rowW += childOuters[i].x;
+                rowMaxH = std::max(rowMaxH, childOuters[i].y);
+                colCursor += span;
+            }
+            if (colCursor > 0 || rowCount == 0) {
+                accumWidth = std::max(accumWidth, rowW);
+                accumHeight += rowMaxH;
+                rowCount += 1;
+            }
+            if (rowCount > 1) {
+                accumHeight += current.computed.rowGap * static_cast<float>(rowCount - 1);
+            }
+        } else if (current.computed.display == DisplayMode::Flex &&
+            current.computed.flexDirection == FlexDirection::Row) {
+            if (current.computed.flexWrap && contentMaxWidth > 0.0f && !childOuters.empty()) {
+                float lineW = 0.0f;
+                float lineH = 0.0f;
+                int lineCount = 0;
+                for (const Vec2& outer : childOuters) {
+                    const float nextW = lineW > 0.0f
+                        ? (lineW + current.computed.columnGap + outer.x)
+                        : outer.x;
+                    if (lineW > 0.0f && nextW > contentMaxWidth) {
+                        accumWidth = std::max(accumWidth, lineW);
+                        accumHeight += lineH;
+                        lineCount += 1;
+                        lineW = outer.x;
+                        lineH = outer.y;
+                    } else {
+                        lineW = nextW;
+                        lineH = std::max(lineH, outer.y);
+                    }
+                }
+                accumWidth = std::max(accumWidth, lineW);
+                accumHeight += lineH;
+                lineCount += 1;
+                if (lineCount > 1) {
+                    accumHeight += current.computed.rowGap * static_cast<float>(lineCount - 1);
+                }
             } else {
-                accumHeight += current.computed.rowGap * static_cast<float>(flowCount - 1);
+                for (const Vec2& outer : childOuters) {
+                    accumWidth += outer.x;
+                    accumHeight = std::max(accumHeight, outer.y);
+                }
+                if (childOuters.size() > 1) {
+                    accumWidth += current.computed.columnGap *
+                        static_cast<float>(childOuters.size() - 1);
+                }
+            }
+        } else {
+            for (const Vec2& outer : childOuters) {
+                accumWidth = std::max(accumWidth, outer.x);
+                accumHeight += outer.y;
+            }
+            if (childOuters.size() > 1) {
+                accumHeight += current.computed.rowGap *
+                    static_cast<float>(childOuters.size() - 1);
             }
         }
 
@@ -473,14 +592,16 @@ void LayoutEngine::layoutSubtree(NodeId id, const Rect& assignedBorderBox, const
     mutableSettled.maxScroll = Vec2(
         std::max(0.0f, mutableSettled.contentExtent.x - mutableSettled.contentBox.width),
         std::max(0.0f, mutableSettled.contentExtent.y - mutableSettled.contentBox.height));
-    mutableSettled.scrollOffset.x = std::clamp(
-        mutableSettled.scrollOffset.x,
-        0.0f,
-        mutableSettled.maxScroll.x);
-    mutableSettled.scrollOffset.y = std::clamp(
-        mutableSettled.scrollOffset.y,
-        0.0f,
-        mutableSettled.maxScroll.y);
+    if (mutableSettled.computed.overflow == OverflowMode::Scroll) {
+        mutableSettled.scrollOffset.x = std::clamp(
+            mutableSettled.scrollOffset.x,
+            0.0f,
+            mutableSettled.maxScroll.x);
+        mutableSettled.scrollOffset.y = std::clamp(
+            mutableSettled.scrollOffset.y,
+            0.0f,
+            mutableSettled.maxScroll.y);
+    }
 }
 
 void LayoutEngine::layoutFlexChildren(
@@ -604,27 +725,95 @@ void LayoutEngine::layoutFlexChildren(
         const bool allowsShrink = parentNode.computed.overflow != OverflowMode::Scroll;
         const float freeSpace = mainAvailable - usedMain;
         if (freeSpace > 0.0f && totalGrow > 0.0f && autoMainMargins == 0) {
+            std::vector<uint8_t> frozen(line.count, 0u);
             for (size_t k = 0; k < line.count; k++) {
-                FlexItem& item = items[line.first + k];
-                if (item.grow > 0.0f) {
+                if (items[line.first + k].grow <= 0.0f) {
+                    frozen[k] = 1u;
+                }
+            }
+            for (size_t pass = 0; pass < line.count; pass++) {
+                float activeGrow = 0.0f;
+                float currentUsed = line.count > 1
+                    ? mainGap * static_cast<float>(line.count - 1)
+                    : 0.0f;
+                for (size_t k = 0; k < line.count; k++) {
+                    const FlexItem& item = items[line.first + k];
+                    currentUsed += (frozen[k] != 0u ? item.resolvedMain : item.baseMain) +
+                        item.marginMainStart + item.marginMainEnd;
+                    if (frozen[k] == 0u) {
+                        activeGrow += item.grow;
+                    }
+                }
+                const float remFree = mainAvailable - currentUsed;
+                if (remFree <= 0.0f || activeGrow <= 0.0f) {
+                    break;
+                }
+                bool newlyFrozen = false;
+                for (size_t k = 0; k < line.count; k++) {
+                    if (frozen[k] != 0u) {
+                        continue;
+                    }
+                    FlexItem& item = items[line.first + k];
                     const LayoutNode& child = _nodes[static_cast<size_t>(item.id)];
-                    const float grown = item.baseMain + freeSpace * (item.grow / totalGrow);
-                    item.resolvedMain = isRow
-                        ? clampDimension(grown, child.computed.minWidth, child.computed.maxWidth)
-                        : clampDimension(grown, child.computed.minHeight, child.computed.maxHeight);
+                    const float target = item.baseMain + remFree * (item.grow / activeGrow);
+                    const float clamped = isRow
+                        ? clampDimension(target, child.computed.minWidth, child.computed.maxWidth)
+                        : clampDimension(target, child.computed.minHeight, child.computed.maxHeight);
+                    item.resolvedMain = clamped;
+                    if (std::fabs(clamped - target) > 0.001f) {
+                        frozen[k] = 1u;
+                        newlyFrozen = true;
+                    }
+                }
+                if (!newlyFrozen) {
+                    break;
                 }
             }
         } else if (allowsShrink && freeSpace < 0.0f && totalShrinkWeight > 0.0f && mainAvailable > 0.0f) {
-            const float deficit = -freeSpace;
+            std::vector<uint8_t> frozen(line.count, 0u);
             for (size_t k = 0; k < line.count; k++) {
-                FlexItem& item = items[line.first + k];
-                if (item.shrink > 0.0f) {
+                if (items[line.first + k].shrink <= 0.0f) {
+                    frozen[k] = 1u;
+                }
+            }
+            for (size_t pass = 0; pass < line.count; pass++) {
+                float activeShrinkWeight = 0.0f;
+                float currentUsed = line.count > 1
+                    ? mainGap * static_cast<float>(line.count - 1)
+                    : 0.0f;
+                for (size_t k = 0; k < line.count; k++) {
+                    const FlexItem& item = items[line.first + k];
+                    currentUsed += (frozen[k] != 0u ? item.resolvedMain : item.baseMain) +
+                        item.marginMainStart + item.marginMainEnd;
+                    if (frozen[k] == 0u) {
+                        activeShrinkWeight += item.shrink * std::max(1.0f, item.baseMain);
+                    }
+                }
+                const float deficit = currentUsed - mainAvailable;
+                if (deficit <= 0.0f || activeShrinkWeight <= 0.0f) {
+                    break;
+                }
+                bool newlyFrozen = false;
+                for (size_t k = 0; k < line.count; k++) {
+                    if (frozen[k] != 0u) {
+                        continue;
+                    }
+                    FlexItem& item = items[line.first + k];
                     const LayoutNode& child = _nodes[static_cast<size_t>(item.id)];
-                    const float share = (item.shrink * std::max(1.0f, item.baseMain)) / totalShrinkWeight;
-                    const float shrunk = std::max(0.0f, item.baseMain - deficit * share);
-                    item.resolvedMain = isRow
-                        ? clampDimension(shrunk, child.computed.minWidth, child.computed.maxWidth)
-                        : clampDimension(shrunk, child.computed.minHeight, child.computed.maxHeight);
+                    const float share =
+                        (item.shrink * std::max(1.0f, item.baseMain)) / activeShrinkWeight;
+                    const float target = std::max(0.0f, item.baseMain - deficit * share);
+                    const float clamped = isRow
+                        ? clampDimension(target, child.computed.minWidth, child.computed.maxWidth)
+                        : clampDimension(target, child.computed.minHeight, child.computed.maxHeight);
+                    item.resolvedMain = clamped;
+                    if (std::fabs(clamped - target) > 0.001f) {
+                        frozen[k] = 1u;
+                        newlyFrozen = true;
+                    }
+                }
+                if (!newlyFrozen) {
+                    break;
                 }
             }
         }
@@ -1046,9 +1235,18 @@ void LayoutEngine::layoutGridChildren(
                 child.computed.minHeight,
                 child.computed.maxHeight);
 
+        const AlignMode alignY = child.computed.alignSelf.value_or(parentNode.computed.alignItems);
+        const float freeCellH = std::max(0.0f, cellHeight - child.computed.margin.vertical() - boxHeight);
+        float offsetY = child.computed.margin.top;
+        if (alignY == AlignMode::Center) {
+            offsetY += freeCellH * 0.5f;
+        } else if (alignY == AlignMode::End) {
+            offsetY += freeCellH;
+        }
+
         const Rect childBox(
             cellX + child.computed.margin.left,
-            cellY + child.computed.margin.top,
+            cellY + offsetY,
             boxWidth,
             boxHeight);
         layoutSubtree(cell.id, childBox, env);
@@ -1131,5 +1329,4 @@ void LayoutEngine::applyScrollAndPropagateOffset(
         applyScrollAndPropagateOffset(childId, effectiveDelta, childClip, childClipped);
     }
 }
-
 }

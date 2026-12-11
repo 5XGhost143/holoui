@@ -6,7 +6,6 @@
 #include "Geometry/CornerRadii.h"
 
 namespace holo {
-
 struct ShapeStyle {
     Brush background = Brush::none();
     CornerRadii radii;
@@ -16,5 +15,4 @@ struct ShapeStyle {
     Shadow insetShadow;
     float opacity = 1.0f;
 };
-
 }

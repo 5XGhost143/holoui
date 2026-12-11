@@ -3,9 +3,7 @@
 #include <algorithm>
 
 namespace holo {
-
 namespace {
-
 template <typename T>
 void mergeOptional(std::optional<T>& dst, const std::optional<T>& src) {
     if (src.has_value()) {
@@ -29,7 +27,6 @@ void mergeSharedStyle(std::shared_ptr<Style>& dst, const std::shared_ptr<Style>&
         dst = std::make_shared<Style>(dst->mergedWith(*src));
     }
 }
-
 }
 
 Style style() {
@@ -44,7 +41,7 @@ Keyframes Keyframes::at(float progress, const Style& frameStyle) const {
     Keyframes next = *this;
     const float clamped = std::clamp(progress, 0.0f, 1.0f);
     next._stops.push_back(Stop{clamped, frameStyle});
-    std::sort(
+    std::stable_sort(
         next._stops.begin(),
         next._stops.end(),
         [](const Stop& a, const Stop& b) {
@@ -245,16 +242,46 @@ Style Style::justify(JustifyContent value) const {
     return next;
 }
 
+Style Style::justify(AlignMode value) const {
+    JustifyContent mapped = JustifyContent::Start;
+    if (value == AlignMode::Center) {
+        mapped = JustifyContent::Center;
+    } else if (value == AlignMode::End) {
+        mapped = JustifyContent::End;
+    }
+    return justify(mapped);
+}
+
 Style Style::align(AlignMode value) const {
     Style next = *this;
     next._alignItems = value;
     return next;
 }
 
+Style Style::align(JustifyContent value) const {
+    AlignMode mapped = AlignMode::Start;
+    if (value == JustifyContent::Center) {
+        mapped = AlignMode::Center;
+    } else if (value == JustifyContent::End) {
+        mapped = AlignMode::End;
+    }
+    return align(mapped);
+}
+
 Style Style::alignSelf(AlignMode value) const {
     Style next = *this;
     next._alignSelf = value;
     return next;
+}
+
+Style Style::alignSelf(JustifyContent value) const {
+    AlignMode mapped = AlignMode::Start;
+    if (value == JustifyContent::Center) {
+        mapped = AlignMode::Center;
+    } else if (value == JustifyContent::End) {
+        mapped = AlignMode::End;
+    }
+    return alignSelf(mapped);
 }
 
 Style Style::grow(float value) const {
@@ -753,4 +780,11 @@ Style Style::childStyleFor(WidgetType targetWidget) const {
     return accumulated;
 }
 
+bool Style::hasChildRules() const {
+    return !_childRules.empty();
+}
+
+const std::vector<Style::TransitionSpec>& Style::transitions() const {
+    return _transitions;
+}
 }

@@ -7,7 +7,6 @@
 #include <string>
 
 namespace holo {
-
 enum class TextAlign : uint8_t {
     Left = 0,
     Center = 1,
@@ -28,5 +27,4 @@ struct TextStyle {
     int lineClamp = 0;
     bool balance = false;
 };
-
 }

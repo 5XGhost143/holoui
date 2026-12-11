@@ -3,11 +3,11 @@
 #include "Core/Context.h"
 #include "Drawing/DrawCommand.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace holo {
-
 namespace gl {
 struct OpenGLFunctions;
 }
@@ -29,6 +29,8 @@ public:
     void destroyTexture(TextureId textureId);
 
 private:
+    static constexpr size_t kInvalidSlot = static_cast<size_t>(-1);
+
     struct OffscreenTarget {
         uint32_t fbo = 0;
         uint32_t texture = 0;
@@ -45,6 +47,7 @@ private:
     bool initializeResources();
     void releaseResources();
     void syncFontAtlasTexture();
+    void bindUiVertexPointers(size_t baseVertexOffset);
 
     bool ensureTargetSize(OffscreenTarget& target, int width, int height);
     void releaseOffscreenTarget(OffscreenTarget& target);
@@ -54,7 +57,8 @@ private:
         const DrawCommand& command,
         int viewportWidth,
         int viewportHeight,
-        uint32_t currentTargetFbo);
+        uint32_t currentTargetFbo,
+        uint32_t rootFbo);
     uint32_t runTwoPassBlur(
         uint32_t sourceTexture,
         bool sourceBottomLeftOrigin,
@@ -87,6 +91,7 @@ private:
 
     TextureId _userBackdropTexture = kNoTexture;
     bool _userBackdropBottomLeftOrigin = true;
+    std::vector<uint32_t> _ownedUserTextures;
 
     OffscreenTarget _blurPing;
     OffscreenTarget _blurPong;
@@ -108,5 +113,4 @@ private:
 
     bool _isInitialized = false;
 };
-
 }

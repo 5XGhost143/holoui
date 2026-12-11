@@ -10,7 +10,6 @@
 #include <vector>
 
 namespace holo {
-
 struct PositionedGlyph {
     uint32_t codepoint = 0;
     Rect quad;
@@ -35,5 +34,4 @@ public:
         const TextStyle& style,
         float maxWidth = 0.0f);
 };
-
 }

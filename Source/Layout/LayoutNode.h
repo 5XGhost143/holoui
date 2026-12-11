@@ -11,7 +11,6 @@
 #include <vector>
 
 namespace holo {
-
 using NodeId = int32_t;
 inline constexpr NodeId kInvalidNode = -1;
 
@@ -62,5 +61,4 @@ struct LayoutNode {
     std::vector<float> resolvedGridTrackOffsets;
     std::vector<float> resolvedGridTrackWidths;
 };
-
 }

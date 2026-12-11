@@ -4,7 +4,6 @@
 #include "Geometry/Vec2.h"
 
 namespace holo {
-
 struct InsetTag {
 };
 
@@ -37,5 +36,4 @@ struct Shadow {
         return color.a > 0.0f && (blur > 0.0f || spread != 0.0f || offset.x != 0.0f || offset.y != 0.0f);
     }
 };
-
 }

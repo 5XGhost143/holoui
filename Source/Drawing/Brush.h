@@ -6,7 +6,6 @@
 #include <string_view>
 
 namespace holo {
-
 enum class BrushKind : uint8_t {
     None = 0,
     Solid = 1,
@@ -34,5 +33,4 @@ Brush linearGradient(float angleDegrees, const Color& startColor, const Color& e
 Brush linearGradient(float angleDegrees, std::string_view startHex, std::string_view endHex);
 Brush radialGradient(const Color& centerColor, const Color& edgeColor);
 Brush radialGradient(std::string_view centerHex, std::string_view edgeHex);
-
 }

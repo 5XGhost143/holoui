@@ -8,7 +8,6 @@
 #include <vector>
 
 namespace holo {
-
 struct RasterizedGlyph {
     int width = 0;
     int height = 0;
@@ -82,5 +81,4 @@ private:
     uint16_t _numHMetrics = 0;
     bool _isValid = false;
 };
-
 }

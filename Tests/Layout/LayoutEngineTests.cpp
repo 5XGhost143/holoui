@@ -195,3 +195,55 @@ HOLO_TEST(EndFrame_WhenScrollContainerWheeled_TranslatesChildrenAndClampsToConte
 
     HOLO_EXPECT_NEAR(ui.layout().node(childClamped).borderBox.y, -160.0f, 0.01f);
 }
+
+HOLO_TEST(Compute_WhenAutoHeightGridNestedInColumn_SizesContainerToFitAllRowsAndGaps) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    auto& tree = ui.layout();
+    const holo::NodeId outer = tree.addNode(
+        holo::kInvalidNode,
+        holo::Box,
+        holo::style().width(420).flex(holo::Column).gap(10));
+    const holo::NodeId grid = tree.addNode(
+        outer,
+        holo::Box,
+        holo::style()
+            .padding(10)
+            .grid(holo::repeat(2, holo::fr(1)))
+            .gridGap(12));
+    tree.addNode(grid, holo::Box, holo::style().height(40));
+    tree.addNode(grid, holo::Box, holo::style().height(40));
+    tree.addNode(grid, holo::Box, holo::style().height(50));
+    const holo::NodeId footer = tree.addNode(outer, holo::Box, holo::style().height(30));
+
+    ui.endFrame();
+
+    HOLO_EXPECT_NEAR(tree.node(grid).borderBox.height, 122.0f, 0.01f);
+    HOLO_EXPECT_NEAR(tree.node(footer).borderBox.y, 132.0f, 0.01f);
+}
+
+HOLO_TEST(Compute_WhenFlexGrowSiblingHitsMaxWidth_RedistributesRemainingSpaceToUnfrozenSiblings) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    auto& tree = ui.layout();
+    const holo::NodeId row = tree.addNode(
+        holo::kInvalidNode,
+        holo::Box,
+        holo::style().width(300).height(50).flex(holo::Row));
+    const holo::NodeId capped = tree.addNode(
+        row,
+        holo::Box,
+        holo::style().grow(1).maxWidth(80).height(40));
+    const holo::NodeId flexible = tree.addNode(
+        row,
+        holo::Box,
+        holo::style().grow(1).height(40));
+
+    ui.endFrame();
+
+    HOLO_EXPECT_NEAR(tree.node(capped).borderBox.width, 80.0f, 0.01f);
+    HOLO_EXPECT_NEAR(tree.node(flexible).borderBox.x, 80.0f, 0.01f);
+    HOLO_EXPECT_NEAR(tree.node(flexible).borderBox.width, 220.0f, 0.01f);
+}

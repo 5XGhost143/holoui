@@ -6,11 +6,17 @@
 #include <cmath>
 
 namespace holo {
+namespace {
+constexpr float kPercentFactor = 0.01f;
+constexpr float kMinDivisorEpsilon = 0.00001f;
+constexpr int kMaxVarRecursionDepth = 16;
+}
 
 struct Length::CompoundExpr {
     Length first;
     Length second;
     Length third;
+    std::string varName;
 };
 
 Length::Length(float pixels)
@@ -78,21 +84,24 @@ Length Length::vh(float value) {
 Length Length::variable(std::string_view name) {
     Length result;
     result._unit = LengthUnit::Var;
-    result._varName = std::string(name);
+    result._compound = std::make_shared<CompoundExpr>(
+        CompoundExpr{Length(), Length(), Length(), std::string(name)});
     return result;
 }
 
 Length Length::binary(LengthUnit op, const Length& lhs, const Length& rhs) {
     Length result;
     result._unit = op;
-    result._compound = std::make_shared<CompoundExpr>(CompoundExpr{lhs, rhs, Length()});
+    result._compound = std::make_shared<CompoundExpr>(
+        CompoundExpr{lhs, rhs, Length(), std::string()});
     return result;
 }
 
 Length Length::clampExpr(const Length& minimum, const Length& preferred, const Length& maximum) {
     Length result;
     result._unit = LengthUnit::ClampOp;
-    result._compound = std::make_shared<CompoundExpr>(CompoundExpr{minimum, preferred, maximum});
+    result._compound = std::make_shared<CompoundExpr>(
+        CompoundExpr{minimum, preferred, maximum, std::string()});
     return result;
 }
 
@@ -116,18 +125,21 @@ float Length::resolve(const LengthEvalContext& context, float fallbackPixels) co
     case LengthUnit::Px:
         return _scalar;
     case LengthUnit::Percent:
-        return context.parentExtent * (_scalar * 0.01f);
+        return context.parentExtent * (_scalar * kPercentFactor);
     case LengthUnit::Em:
         return context.fontSize * _scalar;
     case LengthUnit::Rem:
         return context.rootFontSize * _scalar;
     case LengthUnit::Vw:
-        return context.viewportSize.x * (_scalar * 0.01f);
+        return context.viewportSize.x * (_scalar * kPercentFactor);
     case LengthUnit::Vh:
-        return context.viewportSize.y * (_scalar * 0.01f);
+        return context.viewportSize.y * (_scalar * kPercentFactor);
     case LengthUnit::Var:
-        if (context.store != nullptr) {
-            return context.store->resolveLengthVar(_varName, context, fallbackPixels);
+        if (context.store != nullptr && _compound != nullptr &&
+            context.varDepth < kMaxVarRecursionDepth) {
+            LengthEvalContext nested = context;
+            nested.varDepth = context.varDepth + 1;
+            return context.store->resolveLengthVar(_compound->varName, nested, fallbackPixels);
         }
         return fallbackPixels;
     case LengthUnit::Add:
@@ -148,7 +160,9 @@ float Length::resolve(const LengthEvalContext& context, float fallbackPixels) co
     case LengthUnit::Div:
         if (_compound != nullptr) {
             const float denom = _compound->second.resolve(context);
-            return std::fabs(denom) > 0.00001f ? _compound->first.resolve(context) / denom : 0.0f;
+            return std::fabs(denom) > kMinDivisorEpsilon
+                ? _compound->first.resolve(context) / denom
+                : 0.0f;
         }
         return fallbackPixels;
     case LengthUnit::MinOp:
@@ -232,5 +246,4 @@ Length operator*(float factor, const Length& rhs) {
 Length operator/(const Length& lhs, float divisor) {
     return Length::binary(LengthUnit::Div, lhs, Length::px(divisor));
 }
-
 }

@@ -7,11 +7,13 @@
 #include <limits>
 
 namespace holo {
-
 namespace {
-
 constexpr uint32_t kEllipsisCodepoint = 0x2026u;
 constexpr int kMaxBalancedLines = 6;
+constexpr int kBalanceSearchSteps = 8;
+constexpr int kTabSpaces = 4;
+constexpr int kFallbackEllipsisDots = 3;
+constexpr float kMinLineHeightMultiplier = 0.5f;
 
 struct ShapedChar {
     uint32_t codepoint = 0;
@@ -26,9 +28,23 @@ bool isWhitespace(uint32_t cp) {
     return cp == ' ' || cp == '\t';
 }
 
+float pairKerning(
+    const FontAtlas& atlas,
+    const ShapedChar& left,
+    const ShapedChar& right,
+    float fontSize) {
+    if (left.glyph.fontSlot != right.glyph.fontSlot) {
+        return 0.0f;
+    }
+    return atlas.kerningForSlot(
+        left.glyph.fontSlot,
+        left.glyph.glyphIndex,
+        right.glyph.glyphIndex,
+        fontSize);
+}
+
 float measureSequenceWidth(
     const FontAtlas& atlas,
-    std::string_view familyName,
     float fontSize,
     float letterSpacing,
     const ShapedChar* chars,
@@ -40,11 +56,7 @@ float measureSequenceWidth(
     float width = 0.0f;
     for (size_t i = 0; i < count; i++) {
         if (i > 0) {
-            width += atlas.kerning(
-                familyName,
-                chars[i - 1].glyph.glyphIndex,
-                chars[i].glyph.glyphIndex,
-                fontSize);
+            width += pairKerning(atlas, chars[i - 1], chars[i], fontSize);
             width += letterSpacing;
         }
         width += chars[i].glyph.advanceX;
@@ -58,10 +70,13 @@ void trimTrailingSpaces(std::vector<ShapedChar>& chars) {
     }
 }
 
-std::vector<ShapedChar> buildEllipsisTokens(FontAtlas& atlas, const TextStyle& style) {
+std::vector<ShapedChar> buildEllipsisTokens(
+    FontAtlas& atlas,
+    uint32_t primarySlot,
+    const TextStyle& style) {
     std::vector<ShapedChar> tokens;
-    const AtlasGlyph& single = atlas.queryGlyph(
-        style.fontFamily,
+    const AtlasGlyph& single = atlas.queryGlyphForSlot(
+        primarySlot,
         kEllipsisCodepoint,
         style.fontSize,
         style.fontWeight);
@@ -70,12 +85,12 @@ std::vector<ShapedChar> buildEllipsisTokens(FontAtlas& atlas, const TextStyle& s
         return tokens;
     }
 
-    const AtlasGlyph& dot = atlas.queryGlyph(
-        style.fontFamily,
+    const AtlasGlyph& dot = atlas.queryGlyphForSlot(
+        primarySlot,
         '.',
         style.fontSize,
         style.fontWeight);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < kFallbackEllipsisDots; i++) {
         tokens.push_back(ShapedChar{'.', dot});
     }
     return tokens;
@@ -92,8 +107,10 @@ void wrapParagraphGreedy(
         return;
     }
 
+    const size_t initialLineCount = outLines.size();
     size_t idx = 0;
     RawLine currentLine;
+    float currentWidth = 0.0f;
 
     while (idx < paragraph.size()) {
         if (currentLine.chars.empty()) {
@@ -116,23 +133,26 @@ void wrapParagraphGreedy(
             }
         }
         const size_t spanEnd = idx;
+        const size_t spanCount = spanEnd - spanStart;
 
-        std::vector<ShapedChar> candidate = currentLine.chars;
-        candidate.insert(
-            candidate.end(),
-            paragraph.begin() + static_cast<std::ptrdiff_t>(spanStart),
-            paragraph.begin() + static_cast<std::ptrdiff_t>(spanEnd));
-
-        const float candidateWidth = measureSequenceWidth(
+        const float spanWidth = measureSequenceWidth(
             atlas,
-            style.fontFamily,
             style.fontSize,
             style.letterSpacing,
-            candidate.data(),
-            candidate.size());
+            paragraph.data() + spanStart,
+            spanCount);
+        const float joinWidth = currentLine.chars.empty()
+            ? 0.0f
+            : (pairKerning(atlas, currentLine.chars.back(), paragraph[spanStart], style.fontSize) +
+                style.letterSpacing);
+        const float candidateWidth = currentWidth + joinWidth + spanWidth;
 
         if (candidateWidth <= targetWidth) {
-            currentLine.chars = std::move(candidate);
+            currentLine.chars.insert(
+                currentLine.chars.end(),
+                paragraph.begin() + static_cast<std::ptrdiff_t>(spanStart),
+                paragraph.begin() + static_cast<std::ptrdiff_t>(spanEnd));
+            currentWidth = candidateWidth;
             continue;
         }
 
@@ -140,33 +160,32 @@ void wrapParagraphGreedy(
             trimTrailingSpaces(currentLine.chars);
             outLines.push_back(std::move(currentLine));
             currentLine = RawLine{};
+            currentWidth = 0.0f;
             idx = spanStart;
             continue;
         }
 
         for (size_t c = spanStart; c < spanEnd; c++) {
-            std::vector<ShapedChar> charCandidate = currentLine.chars;
-            charCandidate.push_back(paragraph[c]);
-            const float charWidth = measureSequenceWidth(
-                atlas,
-                style.fontFamily,
-                style.fontSize,
-                style.letterSpacing,
-                charCandidate.data(),
-                charCandidate.size());
+            const float charJoin = currentLine.chars.empty()
+                ? 0.0f
+                : (pairKerning(atlas, currentLine.chars.back(), paragraph[c], style.fontSize) +
+                    style.letterSpacing);
+            const float nextWidth = currentWidth + charJoin + paragraph[c].glyph.advanceX;
 
-            if (!currentLine.chars.empty() && charWidth > targetWidth) {
+            if (!currentLine.chars.empty() && nextWidth > targetWidth) {
                 outLines.push_back(std::move(currentLine));
                 currentLine = RawLine{};
                 currentLine.chars.push_back(paragraph[c]);
+                currentWidth = paragraph[c].glyph.advanceX;
             } else {
-                currentLine.chars = std::move(charCandidate);
+                currentLine.chars.push_back(paragraph[c]);
+                currentWidth = nextWidth;
             }
         }
     }
 
     trimTrailingSpaces(currentLine.chars);
-    if (!currentLine.chars.empty() || outLines.empty()) {
+    if (!currentLine.chars.empty() || outLines.size() == initialLineCount) {
         outLines.push_back(std::move(currentLine));
     }
 }
@@ -197,7 +216,7 @@ void wrapParagraph(
     float low = maxWidth / static_cast<float>(targetLines);
     float high = maxWidth;
 
-    for (int step = 0; step < 8; step++) {
+    for (int step = 0; step < kBalanceSearchSteps; step++) {
         const float mid = (low + high) * 0.5f;
         std::vector<RawLine> attempt;
         wrapParagraphGreedy(atlas, style, paragraph, mid, attempt);
@@ -225,38 +244,49 @@ void truncateLineWithEllipsis(
     trimTrailingSpaces(line.chars);
     const float ellipsisWidth = measureSequenceWidth(
         atlas,
-        style.fontFamily,
         style.fontSize,
         style.letterSpacing,
         ellipsisTokens.data(),
         ellipsisTokens.size());
 
-    if (maxWidth <= ellipsisWidth) {
+    if (maxWidth <= ellipsisWidth || ellipsisTokens.empty()) {
         line.chars = ellipsisTokens;
         return;
     }
 
+    float baseWidth = measureSequenceWidth(
+        atlas,
+        style.fontSize,
+        style.letterSpacing,
+        line.chars.data(),
+        line.chars.size());
+
     while (!line.chars.empty()) {
-        std::vector<ShapedChar> candidate = line.chars;
-        trimTrailingSpaces(candidate);
-        candidate.insert(candidate.end(), ellipsisTokens.begin(), ellipsisTokens.end());
-        const float width = measureSequenceWidth(
-            atlas,
-            style.fontFamily,
-            style.fontSize,
-            style.letterSpacing,
-            candidate.data(),
-            candidate.size());
-        if (width <= maxWidth) {
-            line.chars = std::move(candidate);
-            return;
+        if (!isWhitespace(line.chars.back().codepoint)) {
+            const float joinWidth = pairKerning(
+                atlas,
+                line.chars.back(),
+                ellipsisTokens.front(),
+                style.fontSize) + style.letterSpacing;
+            if (baseWidth + joinWidth + ellipsisWidth <= maxWidth) {
+                line.chars.insert(line.chars.end(), ellipsisTokens.begin(), ellipsisTokens.end());
+                return;
+            }
         }
+
+        const ShapedChar removed = line.chars.back();
         line.chars.pop_back();
+        baseWidth -= removed.glyph.advanceX;
+        if (!line.chars.empty()) {
+            baseWidth -= pairKerning(atlas, line.chars.back(), removed, style.fontSize);
+            baseWidth -= style.letterSpacing;
+        } else {
+            baseWidth = 0.0f;
+        }
     }
 
     line.chars = ellipsisTokens;
 }
-
 }
 
 TextLayoutResult TextLayout::build(
@@ -269,6 +299,7 @@ TextLayoutResult TextLayout::build(
         return result;
     }
 
+    const uint32_t primarySlot = atlas.findFontSlot(style.fontFamily);
     std::vector<std::vector<ShapedChar>> paragraphs(1);
     size_t cursor = 0;
     while (cursor < utf8Text.size()) {
@@ -281,19 +312,19 @@ TextLayoutResult TextLayout::build(
             continue;
         }
         if (cp == '\t') {
-            const AtlasGlyph& space = atlas.queryGlyph(
-                style.fontFamily,
+            const AtlasGlyph& space = atlas.queryGlyphForSlot(
+                primarySlot,
                 ' ',
                 style.fontSize,
                 style.fontWeight);
-            for (int s = 0; s < 4; s++) {
+            for (int s = 0; s < kTabSpaces; s++) {
                 paragraphs.back().push_back(ShapedChar{' ', space});
             }
             continue;
         }
 
-        const AtlasGlyph& glyph = atlas.queryGlyph(
-            style.fontFamily,
+        const AtlasGlyph& glyph = atlas.queryGlyphForSlot(
+            primarySlot,
             cp,
             style.fontSize,
             style.fontWeight);
@@ -308,7 +339,7 @@ TextLayoutResult TextLayout::build(
     if (style.lineClamp > 0 && static_cast<int>(lines.size()) > style.lineClamp) {
         lines.resize(static_cast<size_t>(style.lineClamp));
         result.wasTruncated = true;
-        const std::vector<ShapedChar> ellipsisTokens = buildEllipsisTokens(atlas, style);
+        const std::vector<ShapedChar> ellipsisTokens = buildEllipsisTokens(atlas, primarySlot, style);
         if (maxWidth > 0.0f) {
             truncateLineWithEllipsis(atlas, style, lines.back(), maxWidth, ellipsisTokens);
         } else {
@@ -318,12 +349,13 @@ TextLayoutResult TextLayout::build(
                 ellipsisTokens.begin(),
                 ellipsisTokens.end());
         }
-    } else if (style.ellipsis && maxWidth > 0.0f) {
-        const std::vector<ShapedChar> ellipsisTokens = buildEllipsisTokens(atlas, style);
+    }
+
+    if (style.ellipsis && maxWidth > 0.0f) {
+        const std::vector<ShapedChar> ellipsisTokens = buildEllipsisTokens(atlas, primarySlot, style);
         for (RawLine& line : lines) {
             const float width = measureSequenceWidth(
                 atlas,
-                style.fontFamily,
                 style.fontSize,
                 style.letterSpacing,
                 line.chars.data(),
@@ -337,7 +369,7 @@ TextLayoutResult TextLayout::build(
 
     const FontMetrics fontMetrics = atlas.metrics(style.fontFamily, style.fontSize);
     const float lineAdvance = std::max(
-        style.fontSize * std::max(0.5f, style.lineHeightMultiplier),
+        style.fontSize * std::max(kMinLineHeightMultiplier, style.lineHeightMultiplier),
         fontMetrics.ascent - fontMetrics.descent);
     const float leadingOffset = (lineAdvance - (fontMetrics.ascent - fontMetrics.descent)) * 0.5f;
 
@@ -346,7 +378,6 @@ TextLayoutResult TextLayout::build(
     for (size_t i = 0; i < lines.size(); i++) {
         lineWidths[i] = measureSequenceWidth(
             atlas,
-            style.fontFamily,
             style.fontSize,
             style.letterSpacing,
             lines[i].chars.data(),
@@ -372,28 +403,30 @@ TextLayoutResult TextLayout::build(
         for (size_t i = 0; i < line.chars.size(); i++) {
             const ShapedChar& ch = line.chars[i];
             if (i > 0) {
-                penX += atlas.kerning(
-                    style.fontFamily,
-                    line.chars[i - 1].glyph.glyphIndex,
-                    ch.glyph.glyphIndex,
-                    style.fontSize);
+                penX += pairKerning(atlas, line.chars[i - 1], ch, style.fontSize);
                 penX += style.letterSpacing;
             }
 
+            const AtlasGlyph& latestGlyph = atlas.queryGlyphForSlot(
+                primarySlot,
+                ch.codepoint,
+                style.fontSize,
+                style.fontWeight);
+
             PositionedGlyph placed;
             placed.codepoint = ch.codepoint;
-            placed.uvMin = ch.glyph.uvMin;
-            placed.uvMax = ch.glyph.uvMax;
+            placed.uvMin = latestGlyph.uvMin;
+            placed.uvMax = latestGlyph.uvMax;
             placed.lineIndex = static_cast<int>(lineIdx);
-            placed.hasGeometry = ch.glyph.hasGeometry;
+            placed.hasGeometry = latestGlyph.hasGeometry;
             placed.quad = Rect(
-                std::round(penX + ch.glyph.bearing.x),
-                baselineY + ch.glyph.bearing.y,
-                ch.glyph.size.x,
-                ch.glyph.size.y);
+                std::round(penX + latestGlyph.bearing.x),
+                baselineY + latestGlyph.bearing.y,
+                latestGlyph.size.x,
+                latestGlyph.size.y);
             result.glyphs.push_back(placed);
 
-            penX += ch.glyph.advanceX;
+            penX += latestGlyph.advanceX;
         }
     }
 
@@ -403,5 +436,4 @@ TextLayoutResult TextLayout::build(
         static_cast<float>(lines.size()) * lineAdvance);
     return result;
 }
-
 }

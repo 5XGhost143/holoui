@@ -7,9 +7,7 @@
 #include <cmath>
 
 namespace holo {
-
 namespace {
-
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kAntialiasMargin = 2.0f;
 constexpr float kShadowBlurExtentMultiplier = 1.75f;
@@ -42,7 +40,6 @@ PrimitiveMode brushToPrimitiveMode(BrushKind kind) {
     }
     return PrimitiveMode::RoundedSolid;
 }
-
 }
 
 void DrawList::clear() {
@@ -402,7 +399,30 @@ void DrawList::addTriangle(
     _indices.push_back(baseVertex + 1);
     _indices.push_back(baseVertex + 2);
 
-    appendIndicesForCurrentBatch(3);
+    appendIndicesForCurrentBatch(3, currentTexture());
+}
+
+void DrawList::rescaleTextureUvs(TextureId textureId, float scaleX, float scaleY) {
+    if ((scaleX == 1.0f && scaleY == 1.0f) || _commands.empty()) {
+        return;
+    }
+
+    std::vector<uint8_t> visited(_vertices.size(), 0u);
+    for (const DrawCommand& cmd : _commands) {
+        if (cmd.kind != DrawCommandKind::Triangles || cmd.textureId != textureId) {
+            continue;
+        }
+        const size_t endIdx = static_cast<size_t>(cmd.indexOffset) + static_cast<size_t>(cmd.indexCount);
+        for (size_t i = cmd.indexOffset; i < endIdx && i < _indices.size(); i++) {
+            const size_t vIdx = static_cast<size_t>(_indices[i]) +
+                static_cast<size_t>(cmd.vertexOffset);
+            if (vIdx < _vertices.size() && visited[vIdx] == 0u) {
+                visited[vIdx] = 1u;
+                _vertices[vIdx].uv.x *= scaleX;
+                _vertices[vIdx].uv.y *= scaleY;
+            }
+        }
+    }
 }
 
 std::span<const DrawVertex> DrawList::vertices() const {
@@ -434,8 +454,6 @@ void DrawList::emitQuad(
     if (clip.intersect(worldAabb).isEmpty()) {
         return;
     }
-
-    pushTexture(textureId);
 
     const uint32_t baseVertex = static_cast<uint32_t>(_vertices.size());
     const float right = quadBounds.right();
@@ -478,19 +496,17 @@ void DrawList::emitQuad(
     _indices.push_back(baseVertex + 2);
     _indices.push_back(baseVertex + 3);
 
-    appendIndicesForCurrentBatch(6);
-    popTexture();
+    appendIndicesForCurrentBatch(6, textureId);
 }
 
-void DrawList::appendIndicesForCurrentBatch(uint32_t addedIndexCount) {
+void DrawList::appendIndicesForCurrentBatch(uint32_t addedIndexCount, TextureId textureId) {
     const Rect clip = currentClipRect();
-    const TextureId texture = currentTexture();
 
     if (!_commands.empty()) {
         DrawCommand& previous = _commands.back();
         if (previous.kind == DrawCommandKind::Triangles &&
             previous.clipRect == clip &&
-            previous.textureId == texture) {
+            previous.textureId == textureId) {
             previous.indexCount += addedIndexCount;
             return;
         }
@@ -502,8 +518,7 @@ void DrawList::appendIndicesForCurrentBatch(uint32_t addedIndexCount) {
     command.indexCount = addedIndexCount;
     command.vertexOffset = 0;
     command.clipRect = clip;
-    command.textureId = texture;
+    command.textureId = textureId;
     _commands.push_back(command);
 }
-
 }

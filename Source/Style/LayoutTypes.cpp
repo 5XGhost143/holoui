@@ -3,6 +3,12 @@
 #include <algorithm>
 
 namespace holo {
+GridTrack::GridTrack(const Length& fixedLength)
+    : unit(TrackUnit::Fixed),
+      minLength(fixedLength),
+      maxLength(fixedLength),
+      fraction(0.0f) {
+}
 
 GridTrack fr(float weight) {
     GridTrack track;
@@ -64,5 +70,4 @@ StyleCondition notWhen(const StyleCondition& condition) {
     inverted.negated = !condition.negated;
     return inverted;
 }
-
 }

@@ -1,18 +1,37 @@
 #include "Drawing/Color.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace holo {
-
 namespace {
-
 constexpr float kByteScale = 255.0f;
 constexpr float kFullCircleDegrees = 360.0f;
 constexpr float kPercentScale = 100.0f;
+constexpr int kMaxHexNibble = 15;
+constexpr int kHexNibbleExpand = 17;
+constexpr int kMaxHexByte = 255;
 
 float clampUnit(float value) {
-    return std::clamp(value, 0.0f, 1.0f);
+    if (!(value > 0.0f)) {
+        return 0.0f;
+    }
+    return value < 1.0f ? value : 1.0f;
+}
+
+bool equalsIgnoreCase(std::string_view lhs, std::string_view rhs) {
+    if (lhs.size() != rhs.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < lhs.size(); i++) {
+        const auto a = static_cast<unsigned char>(lhs[i]);
+        const auto b = static_cast<unsigned char>(rhs[i]);
+        if (std::tolower(a) != std::tolower(b)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 int parseHexDigit(char character) {
@@ -56,7 +75,6 @@ float hueToChannel(float p, float q, float t) {
     }
     return p;
 }
-
 }
 
 uint32_t Color::toRgba8() const {
@@ -68,7 +86,7 @@ uint32_t Color::toRgba8() const {
 }
 
 Color Color::fromHex(std::string_view hex) {
-    if (hex == "transparent") {
+    if (equalsIgnoreCase(hex, "transparent")) {
         return Color(0.0f, 0.0f, 0.0f, 0.0f);
     }
 
@@ -81,22 +99,22 @@ Color Color::fromHex(std::string_view hex) {
         const int redValue = parseHexDigit(digits[0]);
         const int greenValue = parseHexDigit(digits[1]);
         const int blueValue = parseHexDigit(digits[2]);
-        const int alphaValue = digits.size() == 4 ? parseHexDigit(digits[3]) : 15;
+        const int alphaValue = digits.size() == 4 ? parseHexDigit(digits[3]) : kMaxHexNibble;
         if (redValue < 0 || greenValue < 0 || blueValue < 0 || alphaValue < 0) {
             return Color(0.0f, 0.0f, 0.0f, 1.0f);
         }
         return Color(
-            static_cast<float>(redValue * 17) / kByteScale,
-            static_cast<float>(greenValue * 17) / kByteScale,
-            static_cast<float>(blueValue * 17) / kByteScale,
-            static_cast<float>(alphaValue * 17) / kByteScale);
+            static_cast<float>(redValue * kHexNibbleExpand) / kByteScale,
+            static_cast<float>(greenValue * kHexNibbleExpand) / kByteScale,
+            static_cast<float>(blueValue * kHexNibbleExpand) / kByteScale,
+            static_cast<float>(alphaValue * kHexNibbleExpand) / kByteScale);
     }
 
     if (digits.size() == 6 || digits.size() == 8) {
         const int redValue = parseHexByte(digits[0], digits[1]);
         const int greenValue = parseHexByte(digits[2], digits[3]);
         const int blueValue = parseHexByte(digits[4], digits[5]);
-        const int alphaValue = digits.size() == 8 ? parseHexByte(digits[6], digits[7]) : 255;
+        const int alphaValue = digits.size() == 8 ? parseHexByte(digits[6], digits[7]) : kMaxHexByte;
         if (redValue < 0 || greenValue < 0 || blueValue < 0 || alphaValue < 0) {
             return Color(0.0f, 0.0f, 0.0f, 1.0f);
         }
@@ -123,6 +141,9 @@ Color rgba(int red, int green, int blue, float alpha) {
 }
 
 Color hsl(float hueDegrees, float saturationPercent, float lightnessPercent, float alpha) {
+    if (!std::isfinite(hueDegrees)) {
+        hueDegrees = 0.0f;
+    }
     float wrappedHue = std::fmod(hueDegrees, kFullCircleDegrees);
     if (wrappedHue < 0.0f) {
         wrappedHue += kFullCircleDegrees;
@@ -143,5 +164,4 @@ Color hsl(float hueDegrees, float saturationPercent, float lightnessPercent, flo
     const float blue = hueToChannel(p, q, h - 1.0f / 3.0f);
     return Color(red, green, blue, clampUnit(alpha));
 }
-
 }

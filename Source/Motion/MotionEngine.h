@@ -10,7 +10,6 @@
 #include <unordered_map>
 
 namespace holo {
-
 class MotionEngine {
 public:
     void step(
@@ -78,5 +77,4 @@ private:
 
     std::unordered_map<uint64_t, NodeMotionState> _states;
 };
-
 }

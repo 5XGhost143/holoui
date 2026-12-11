@@ -14,7 +14,6 @@
 #include <vector>
 
 namespace holo {
-
 struct TextLayoutResult;
 
 class DrawList {
@@ -74,6 +73,7 @@ public:
         const DrawVertex& first,
         const DrawVertex& second,
         const DrawVertex& third);
+    void rescaleTextureUvs(TextureId textureId, float scaleX, float scaleY);
 
     std::span<const DrawVertex> vertices() const;
     std::span<const uint32_t> indices() const;
@@ -89,7 +89,7 @@ private:
         const Vec2& uvMax,
         const DrawVertex& prototype,
         TextureId textureId);
-    void appendIndicesForCurrentBatch(uint32_t addedIndexCount);
+    void appendIndicesForCurrentBatch(uint32_t addedIndexCount, TextureId textureId);
 
     std::vector<DrawVertex> _vertices;
     std::vector<uint32_t> _indices;
@@ -99,5 +99,4 @@ private:
     std::vector<Transform2D> _transformStack;
     Rect _viewportBounds;
 };
-
 }

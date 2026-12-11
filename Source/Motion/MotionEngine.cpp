@@ -5,9 +5,7 @@
 #include <vector>
 
 namespace holo {
-
 namespace {
-
 float lerpScalar(float a, float b, float t) {
     return a + (b - a) * t;
 }
@@ -97,7 +95,7 @@ bool findTransitionRule(
     float& outDuration,
     EasingCurve& outCurve) {
     bool found = false;
-    for (const Style::TransitionSpec& spec : style._transitions) {
+    for (const Style::TransitionSpec& spec : style.transitions()) {
         if (spec.property == TransitionProperty::All || spec.property == targetProp) {
             outDuration = spec.durationSeconds;
             outCurve = spec.curve;
@@ -119,13 +117,16 @@ Style buildCombinedNodeStyle(std::span<const LayoutNode> nodes, size_t idx) {
         }
         for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
             const LayoutNode& anc = nodes[static_cast<size_t>(*it)];
-            combined = combined.mergedWith(anc.defaultStyle.childStyleFor(current.widgetType));
-            combined = combined.mergedWith(anc.declaredStyle.childStyleFor(current.widgetType));
+            if (anc.defaultStyle.hasChildRules()) {
+                combined = combined.mergedWith(anc.defaultStyle.childStyleFor(current.widgetType));
+            }
+            if (anc.declaredStyle.hasChildRules()) {
+                combined = combined.mergedWith(anc.declaredStyle.childStyleFor(current.widgetType));
+            }
         }
     }
     return combined.mergedWith(current.declaredStyle);
 }
-
 }
 
 MotionEngine::AnimatableValues MotionEngine::extractValues(const ComputedStyle& style) {
@@ -482,5 +483,4 @@ void MotionEngine::applyKeyframeAnimation(
         ioComputed.rotateDegrees = lerpScalar(compA.rotateDegrees, compB.rotateDegrees, localT);
     }
 }
-
 }

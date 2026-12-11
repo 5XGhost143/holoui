@@ -2,7 +2,7 @@
 
 HoloUI separates UI computation (`holo::Context`) from GPU execution (`OpenGLBackend`, `VulkanBackend`, `D3D11Backend`, `D3D12Backend`). HoloUI never creates a window, swapchain, or graphics device; instead, each backend records or executes draw calls directly using your engine's existing handles.
 
-All shaders are stored as standalone files under `Source/Shader/{OpenGL,Vulkan,D3D11,D3D12}/` and compiled/embedded at build time by CMake (`glslc` -> SPIR-V for Vulkan, `fxc` -> DXBC for Direct3D 11/12, hex-embedded GLSL 330 Core for OpenGL)—so zero external shader files need to be shipped alongside your executable at runtime.
+All shaders are authored once in HLSL under `Source/Shader/UI.hlsl` and `Source/Shader/Effect.hlsl` and compiled/translated at build time by CMake (`dxc -spirv` -> SPIR-V for Vulkan, `dxc -spirv` + `spirv-cross` -> GLSL 330 Core for OpenGL, `dxc` -> Shader Model 6.0 DXIL for Direct3D 12, and `fxc` -> Shader Model 5.0 DXBC for Direct3D 11)—so zero external shader files need to be shipped alongside your executable at runtime.
 
 ---
 
@@ -29,6 +29,9 @@ public:
     void setBackdropTexture(TextureId textureId, bool bottomLeftOrigin = true);
 
     TextureId createTextureRgba8(int width, int height, const uint8_t* pixels);
+    TextureId registerExternalTexture(
+        ID3D12Resource* resource,
+        DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM);
     void destroyTexture(TextureId textureId);
 };
 
@@ -242,6 +245,9 @@ public:
     void setBackdropTexture(TextureId textureId);
 
     TextureId createTextureRgba8(int width, int height, const uint8_t* pixels);
+    TextureId registerExternalTexture(
+        ID3D12Resource* resource,
+        DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM);
     void destroyTexture(TextureId textureId);
 };
 

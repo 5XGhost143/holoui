@@ -3,7 +3,6 @@
 #include "Style/StyleStore.h"
 
 namespace holo {
-
 VariableRef var(std::string_view name) {
     return VariableRef{std::string(name)};
 }
@@ -90,5 +89,4 @@ Brush BrushSpec::resolve(Theme activeTheme, const StyleStore* store) const {
     }
     return Brush::none();
 }
-
 }

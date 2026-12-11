@@ -1,7 +1,6 @@
 #pragma once
 
 namespace holo {
-
 struct Vec2 {
     float x = 0.0f;
     float y = 0.0f;
@@ -32,5 +31,4 @@ struct Vec2 {
         return !(*this == other);
     }
 };
-
 }

@@ -1,6 +1,8 @@
 #include "Drawing/Color.h"
 #include "TestRegistry.h"
 
+#include <limits>
+
 HOLO_TEST(FromHex_WhenSixDigitHexProvided_ParsesChannelsAccurately) {
     const holo::Color color = holo::Color::fromHex("#4a8cff");
 
@@ -26,4 +28,17 @@ HOLO_TEST(Hsl_WhenPrimaryRedHueProvided_ProducesPureRed) {
     HOLO_EXPECT_NEAR(color.g, 0.0f, 0.001f);
     HOLO_EXPECT_NEAR(color.b, 0.0f, 0.001f);
     HOLO_EXPECT_NEAR(color.a, 1.0f, 0.001f);
+}
+
+HOLO_TEST(FromHexAndPackRgba8_WhenCaseInsensitiveTransparentOrNanProvided_HandlesSafely) {
+    const holo::Color transparent = holo::Color::fromHex("TRANSPARENT");
+    HOLO_EXPECT_NEAR(transparent.a, 0.0f, 0.001f);
+
+    const float nanValue = std::numeric_limits<float>::quiet_NaN();
+    const holo::Color withNan(nanValue, 1.0f, -0.5f, 1.0f);
+    const uint32_t packed = withNan.toRgba8();
+    HOLO_EXPECT((packed & 0xFFu) == 0u);
+    HOLO_EXPECT(((packed >> 8u) & 0xFFu) == 255u);
+    HOLO_EXPECT(((packed >> 16u) & 0xFFu) == 0u);
+    HOLO_EXPECT(((packed >> 24u) & 0xFFu) == 255u);
 }

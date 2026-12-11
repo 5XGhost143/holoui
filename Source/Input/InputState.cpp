@@ -1,7 +1,6 @@
 #include "Input/InputState.h"
 
 namespace holo {
-
 void InputState::beginFrame(float mouseX, float mouseY, bool leftMouseDown) {
     _previousMouseDown = _mouseDown;
     _previousKeysDown = _keysDown;
@@ -18,14 +17,25 @@ void InputState::beginFrame(float mouseX, float mouseY, bool leftMouseDown) {
     _mouseDelta = _mousePosition - _previousMousePosition;
 
     _mouseDown = _pendingMouseDown;
-    _mouseDown[static_cast<size_t>(MouseButton::Left)] = leftMouseDown;
-    if (_hasPendingMouseButton[static_cast<size_t>(MouseButton::Left)]) {
-        _mouseDown[static_cast<size_t>(MouseButton::Left)] =
-            _pendingMouseDown[static_cast<size_t>(MouseButton::Left)];
+    const size_t leftIdx = static_cast<size_t>(MouseButton::Left);
+    if (!_hasPendingMouseButton[leftIdx]) {
+        _mouseDown[leftIdx] = leftMouseDown;
+    }
+    for (size_t i = 0; i < kMouseButtonCount; i++) {
+        _mousePressed[i] = (_mouseDown[i] && !_previousMouseDown[i]) || _pendingMousePressed[i];
+        _mouseReleased[i] = (!_mouseDown[i] && _previousMouseDown[i]) || _pendingMouseReleased[i];
     }
     _hasPendingMouseButton.fill(false);
+    _pendingMousePressed.fill(false);
+    _pendingMouseReleased.fill(false);
 
     _keysDown = _pendingKeysDown;
+    for (size_t i = 0; i < kKeyCount; i++) {
+        _keyPressed[i] = (_keysDown[i] && !_previousKeysDown[i]) || _pendingKeyPressed[i];
+        _keyReleased[i] = (!_keysDown[i] && _previousKeysDown[i]) || _pendingKeyReleased[i];
+    }
+    _pendingKeyPressed.fill(false);
+    _pendingKeyReleased.fill(false);
 
     _scrollDelta = _pendingScrollDelta;
     _pendingScrollDelta = Vec2(0.0f, 0.0f);
@@ -37,6 +47,14 @@ void InputState::beginFrame(float mouseX, float mouseY, bool leftMouseDown) {
 void InputState::setMouseButton(MouseButton button, bool isDown) {
     const size_t index = static_cast<size_t>(button);
     if (index < kMouseButtonCount) {
+        const bool currentState = _hasPendingMouseButton[index]
+            ? _pendingMouseDown[index]
+            : _mouseDown[index];
+        if (isDown && !currentState) {
+            _pendingMousePressed[index] = true;
+        } else if (!isDown && currentState) {
+            _pendingMouseReleased[index] = true;
+        }
         _pendingMouseDown[index] = isDown;
         _hasPendingMouseButton[index] = true;
     }
@@ -50,6 +68,12 @@ void InputState::addScrollDelta(float scrollX, float scrollY) {
 void InputState::setKeyDown(Key key, bool isDown) {
     const size_t index = static_cast<size_t>(key);
     if (index < kKeyCount) {
+        const bool currentState = _pendingKeysDown[index];
+        if (isDown && !currentState) {
+            _pendingKeyPressed[index] = true;
+        } else if (!isDown && currentState) {
+            _pendingKeyReleased[index] = true;
+        }
         _pendingKeysDown[index] = isDown;
     }
 }
@@ -83,12 +107,12 @@ bool InputState::isMouseDown(MouseButton button) const {
 
 bool InputState::wasMousePressed(MouseButton button) const {
     const size_t index = static_cast<size_t>(button);
-    return index < kMouseButtonCount ? (_mouseDown[index] && !_previousMouseDown[index]) : false;
+    return index < kMouseButtonCount ? _mousePressed[index] : false;
 }
 
 bool InputState::wasMouseReleased(MouseButton button) const {
     const size_t index = static_cast<size_t>(button);
-    return index < kMouseButtonCount ? (!_mouseDown[index] && _previousMouseDown[index]) : false;
+    return index < kMouseButtonCount ? _mouseReleased[index] : false;
 }
 
 bool InputState::isKeyDown(Key key) const {
@@ -98,12 +122,12 @@ bool InputState::isKeyDown(Key key) const {
 
 bool InputState::wasKeyPressed(Key key) const {
     const size_t index = static_cast<size_t>(key);
-    return index < kKeyCount ? (_keysDown[index] && !_previousKeysDown[index]) : false;
+    return index < kKeyCount ? _keyPressed[index] : false;
 }
 
 bool InputState::wasKeyReleased(Key key) const {
     const size_t index = static_cast<size_t>(key);
-    return index < kKeyCount ? (!_keysDown[index] && _previousKeysDown[index]) : false;
+    return index < kKeyCount ? _keyReleased[index] : false;
 }
 
 bool InputState::isShiftDown() const {
@@ -121,5 +145,4 @@ bool InputState::isAltDown() const {
 std::string_view InputState::textInput() const {
     return _textInput;
 }
-
 }

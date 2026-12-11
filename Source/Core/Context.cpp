@@ -3,25 +3,24 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
-#include <chrono>
-#include <cstdio>
 
 namespace holo {
-
-static double gT[6];
-static int gN;
-static double nowMs() {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
 namespace {
-
 thread_local Context* gCurrentContext = nullptr;
-constexpr float kDefaultDeltaTime = 1.0f / 60.0f;
 constexpr float kScrollStepPixels = 40.0f;
 constexpr float kSmoothScrollSpeed = 14.0f;
+constexpr float kScrollSnapEpsilon = 0.25f;
+constexpr float kMinBackdropBlurRadius = 0.01f;
+constexpr float kShadowExtentFactor = 2.0f;
+constexpr float kCheckmarkThickness = 2.2f;
+constexpr float kMinSegmentLength = 0.001f;
+constexpr float kCaretRightMargin = 1.5f;
+constexpr float kMinCaretHeight = 14.0f;
+constexpr float kCaretHeightScale = 1.15f;
+constexpr float kCaretWidth = 2.0f;
 constexpr uint64_t kFnvOffset = 14695981039346656037ULL;
 constexpr uint64_t kFnvPrime = 1099511628211ULL;
+constexpr uint64_t kGoldenRatioMix = 0x9e3779b97f4a7c15ULL;
 
 uint64_t hashCombine(uint64_t seed, std::string_view text, uint32_t index) {
     uint64_t hash = seed != 0 ? seed : kFnvOffset;
@@ -29,11 +28,71 @@ uint64_t hashCombine(uint64_t seed, std::string_view text, uint32_t index) {
         hash ^= static_cast<uint8_t>(ch);
         hash *= kFnvPrime;
     }
-    hash ^= static_cast<uint64_t>(index) + 0x9e3779b97f4a7c15ULL;
+    hash ^= static_cast<uint64_t>(index) + kGoldenRatioMix;
     hash *= kFnvPrime;
     return hash == 0 ? 1 : hash;
 }
 
+Rect unionRect(const Rect& a, const Rect& b) {
+    if (a.isEmpty()) {
+        return b;
+    }
+    if (b.isEmpty()) {
+        return a;
+    }
+    const float left = std::min(a.x, b.x);
+    const float top = std::min(a.y, b.y);
+    const float right = std::max(a.right(), b.right());
+    const float bottom = std::max(a.bottom(), b.bottom());
+    return Rect(left, top, right - left, bottom - top);
+}
+
+Transform2D computeNodeLocalTransform(const LayoutNode& node) {
+    Vec2 pivot(
+        node.borderBox.x + node.borderBox.width * 0.5f,
+        node.borderBox.y + node.borderBox.height * 0.5f);
+    if (node.computed.transformOrigin == AlignMode::Start) {
+        pivot = Vec2(node.borderBox.x, node.borderBox.y);
+    } else if (node.computed.transformOrigin == AlignMode::End) {
+        pivot = Vec2(node.borderBox.right(), node.borderBox.bottom());
+    }
+    return Transform2D::fromTRS(
+        pivot,
+        node.computed.translate,
+        node.computed.scale,
+        node.computed.rotateDegrees);
+}
+
+bool isHitOccluderNode(const LayoutNode& node) {
+    if (node.flags.disabled || !node.computed.visible || node.computed.display == DisplayMode::None) {
+        return false;
+    }
+    switch (node.widgetType) {
+    case WidgetType::Window:
+    case WidgetType::Button:
+    case WidgetType::Checkbox:
+    case WidgetType::Toggle:
+    case WidgetType::Slider:
+    case WidgetType::TextInput:
+    case WidgetType::ScrollArea:
+        return true;
+    default:
+        return node.computed.background.isVisible();
+    }
+}
+
+bool hasVaryingZIndex(std::span<const LayoutNode> allNodes, const std::vector<NodeId>& ids) {
+    if (ids.size() <= 1) {
+        return false;
+    }
+    const int firstZ = allNodes[static_cast<size_t>(ids[0])].computed.zIndex;
+    for (size_t i = 1; i < ids.size(); i++) {
+        if (allNodes[static_cast<size_t>(ids[i])].computed.zIndex != firstZ) {
+            return true;
+        }
+    }
+    return false;
+}
 }
 
 Context::Context() {
@@ -64,7 +123,7 @@ void Context::beginFrame(
     const float safeWidth = width > 0.0f ? width : 0.0f;
     const float safeHeight = height > 0.0f ? height : 0.0f;
     _viewportSize = Vec2(safeWidth, safeHeight);
-    _deltaTime = deltaSeconds > 0.0f ? deltaSeconds : kDefaultDeltaTime;
+    _deltaTime = deltaSeconds > 0.0f ? deltaSeconds : kDefaultFrameDeltaSeconds;
     _isInsideFrame = true;
     _frameIndex += 1;
 
@@ -81,19 +140,28 @@ void Context::beginFrame(
     _rootChildCounter = 0;
     _activeCursor = CursorKind::Default;
 
+    _topmostOccluderAtMouse = 0;
+    const Vec2 mouse = _input.mousePosition();
+    for (const HitOccluder& occluder : _previousOccluders) {
+        const bool insideClip = !occluder.hasClip || occluder.clipBox.contains(mouse);
+        if (insideClip && occluder.borderBox.contains(mouse)) {
+            _topmostOccluderAtMouse = std::max(_topmostOccluderAtMouse, occluder.enterOrder);
+        }
+    }
+
     if (_input.wasKeyPressed(Key::Tab) && !_previousFocusOrder.empty()) {
-        const bool reverse = _input.isShiftDown();
+        const bool isReverse = _input.isShiftDown();
         const auto currentIt = std::find(
             _previousFocusOrder.begin(),
             _previousFocusOrder.end(),
             _focusedId);
 
         if (currentIt == _previousFocusOrder.end()) {
-            _focusedId = reverse ? _previousFocusOrder.back() : _previousFocusOrder.front();
+            _focusedId = isReverse ? _previousFocusOrder.back() : _previousFocusOrder.front();
         } else {
             const ptrdiff_t idx = std::distance(_previousFocusOrder.begin(), currentIt);
             const ptrdiff_t count = static_cast<ptrdiff_t>(_previousFocusOrder.size());
-            const ptrdiff_t nextIdx = reverse ? (idx - 1 + count) % count : (idx + 1) % count;
+            const ptrdiff_t nextIdx = isReverse ? (idx - 1 + count) % count : (idx + 1) % count;
             _focusedId = _previousFocusOrder[static_cast<size_t>(nextIdx)];
         }
         _focusVisible = true;
@@ -111,6 +179,7 @@ void Context::endFrame() {
     }
 
     finalizeLayoutAndEmit();
+    pruneRetainedStates();
     _isInsideFrame = false;
 }
 
@@ -197,7 +266,18 @@ ComputedStyle Context::resolveStyle(
 }
 
 Vec2 Context::measureText(std::string_view utf8Text, const TextStyle& style, float maxWidth) {
-    return TextLayout::build(_fontAtlas, utf8Text, style, maxWidth).measuredSize;
+    const int oldW = _fontAtlas.atlasWidth();
+    const int oldH = _fontAtlas.atlasHeight();
+    const Vec2 measured = TextLayout::build(_fontAtlas, utf8Text, style, maxWidth).measuredSize;
+    const int newW = _fontAtlas.atlasWidth();
+    const int newH = _fontAtlas.atlasHeight();
+    if (newW != oldW || newH != oldH) {
+        _drawList.rescaleTextureUvs(
+            kFontAtlasTexture,
+            static_cast<float>(oldW) / static_cast<float>(newW),
+            static_cast<float>(oldH) / static_cast<float>(newH));
+    }
+    return measured;
 }
 
 Vec2 Context::drawText(
@@ -205,7 +285,17 @@ Vec2 Context::drawText(
     const Vec2& position,
     const TextStyle& style,
     float maxWidth) {
+    const int oldW = _fontAtlas.atlasWidth();
+    const int oldH = _fontAtlas.atlasHeight();
     const TextLayoutResult layout = TextLayout::build(_fontAtlas, utf8Text, style, maxWidth);
+    const int newW = _fontAtlas.atlasWidth();
+    const int newH = _fontAtlas.atlasHeight();
+    if (newW != oldW || newH != oldH) {
+        _drawList.rescaleTextureUvs(
+            kFontAtlasTexture,
+            static_cast<float>(oldW) / static_cast<float>(newW),
+            static_cast<float>(oldH) / static_cast<float>(newH));
+    }
     _drawList.addTextLayout(layout, position, style.color, style.textShadow);
     return layout.measuredSize;
 }
@@ -255,7 +345,8 @@ WidgetInteraction Context::interactWidget(uint64_t widgetId, bool focusable, boo
         const Vec2 mouse = _input.mousePosition();
         const CachedNodeBounds& cached = boundsIt->second;
         const bool insideClip = !cached.hasClip || cached.clipBox.contains(mouse);
-        const bool insideBox = insideClip && cached.borderBox.contains(mouse);
+        const bool isUnobstructed = _topmostOccluderAtMouse <= cached.exitOrder;
+        const bool insideBox = insideClip && isUnobstructed && cached.borderBox.contains(mouse);
 
         if (insideBox && (_activeId == 0 || _activeId == widgetId)) {
             result.hovered = true;
@@ -302,7 +393,9 @@ uint64_t Context::focusedWidget() const {
 }
 
 TextEditState& Context::textEditState(uint64_t widgetId) {
-    return _textEditStates[widgetId];
+    TextEditState& state = _textEditStates[widgetId];
+    state.lastSeenFrame = _frameIndex;
+    return state;
 }
 
 bool Context::isInsideFrame() const {
@@ -371,7 +464,7 @@ void Context::propagateParentInteractionStates() {
 
     for (int idx = static_cast<int>(nodes.size()) - 1; idx >= 0; idx--) {
         const LayoutNode& child = nodes[static_cast<size_t>(idx)];
-        if (child.parent == kInvalidNode) {
+        if (child.parent < 0 || static_cast<size_t>(child.parent) >= nodes.size()) {
             continue;
         }
         LayoutNode& parent = nodes[static_cast<size_t>(child.parent)];
@@ -387,10 +480,72 @@ void Context::propagateParentInteractionStates() {
     }
 }
 
+void Context::collectPaintOrder(NodeId id, std::vector<NodeId>& outOrder) const {
+    const LayoutNode& current = _layout.node(id);
+    if (!current.computed.visible || current.computed.display == DisplayMode::None) {
+        return;
+    }
+    outOrder.push_back(id);
+    if (current.children.empty()) {
+        return;
+    }
+    const auto allNodes = _layout.nodes();
+    if (!hasVaryingZIndex(allNodes, current.children)) {
+        for (NodeId childId : current.children) {
+            collectPaintOrder(childId, outOrder);
+        }
+        return;
+    }
+    std::vector<NodeId> sortedChildren = current.children;
+    std::stable_sort(
+        sortedChildren.begin(),
+        sortedChildren.end(),
+        [&allNodes](NodeId a, NodeId b) {
+            return allNodes[static_cast<size_t>(a)].computed.zIndex <
+                allNodes[static_cast<size_t>(b)].computed.zIndex;
+        });
+    for (NodeId childId : sortedChildren) {
+        collectPaintOrder(childId, outOrder);
+    }
+}
+
+Rect Context::computeSubtreeBounds(NodeId id) const {
+    const LayoutNode& current = _layout.node(id);
+    if (!current.computed.visible || current.computed.display == DisplayMode::None) {
+        return Rect();
+    }
+
+    float expand = current.computed.outlineWidth;
+    if (current.computed.outerShadow.isVisible()) {
+        const float shadowReach = std::max(std::fabs(current.computed.outerShadow.offset.x),
+            std::fabs(current.computed.outerShadow.offset.y)) +
+            std::max(0.0f, current.computed.outerShadow.spread) +
+            std::max(0.0f, current.computed.outerShadow.blur) * kShadowExtentFactor;
+        expand = std::max(expand, shadowReach);
+    }
+
+    Rect localBounds(
+        current.borderBox.x - expand,
+        current.borderBox.y - expand,
+        current.borderBox.width + expand * 2.0f,
+        current.borderBox.height + expand * 2.0f);
+
+    for (NodeId childId : current.children) {
+        localBounds = unionRect(localBounds, computeSubtreeBounds(childId));
+    }
+
+    const Transform2D localTransform = computeNodeLocalTransform(current);
+    if (!localTransform.isIdentity()) {
+        localBounds = localTransform.transformBoundingBox(localBounds);
+    }
+    return localBounds;
+}
+
 void Context::finalizeLayoutAndEmit() {
     auto nodes = _layout.nodesMutable();
     if (nodes.empty()) {
         _previousBounds.clear();
+        _previousOccluders.clear();
         return;
     }
 
@@ -403,27 +558,75 @@ void Context::finalizeLayoutAndEmit() {
         }
     }
 
-    double t0 = nowMs();
     propagateParentInteractionStates();
     _layout.compute(_viewportSize, _rootFontSize, _styleStore, _fontAtlas);
-    gT[0] += nowMs() - t0;
+
+    std::vector<NodeId> roots;
+    for (NodeId i = 0; i < static_cast<NodeId>(nodes.size()); i++) {
+        if (nodes[static_cast<size_t>(i)].parent == kInvalidNode) {
+            roots.push_back(i);
+        }
+    }
+    if (hasVaryingZIndex(nodes, roots)) {
+        std::stable_sort(
+            roots.begin(),
+            roots.end(),
+            [&nodes](NodeId a, NodeId b) {
+                return nodes[static_cast<size_t>(a)].computed.zIndex <
+                    nodes[static_cast<size_t>(b)].computed.zIndex;
+            });
+    }
+
+    std::vector<NodeId> paintOrder;
+    paintOrder.reserve(nodes.size());
+    for (NodeId rootId : roots) {
+        collectPaintOrder(rootId, paintOrder);
+    }
 
     const Vec2 mousePos = _input.mousePosition();
     bool liveHoverChanged = false;
-    for (int idx = static_cast<int>(nodes.size()) - 1; idx >= 0; idx--) {
-        LayoutNode& node = nodes[static_cast<size_t>(idx)];
+    bool cursorResolved = false;
+    bool occludedAbove = false;
+    NodeId occludedAncestor = kInvalidNode;
+
+    const auto isDescendantOrSelf = [&nodes](NodeId candidate, NodeId ancestor) {
+        NodeId cur = candidate;
+        while (cur != kInvalidNode) {
+            if (cur == ancestor) {
+                return true;
+            }
+            cur = nodes[static_cast<size_t>(cur)].parent;
+        }
+        return false;
+    };
+
+    for (int idx = static_cast<int>(paintOrder.size()) - 1; idx >= 0; idx--) {
+        const NodeId nodeId = paintOrder[static_cast<size_t>(idx)];
+        LayoutNode& node = nodes[static_cast<size_t>(nodeId)];
         if (node.flags.disabled || !node.computed.visible || node.computed.display == DisplayMode::None) {
             continue;
         }
         const bool insideClip = !node.hasClip || node.clipBox.contains(mousePos);
         const bool insideNow = insideClip && node.borderBox.contains(mousePos);
-        if (insideNow && !node.flags.hovered && _activeId == 0) {
+        if (!insideNow) {
+            continue;
+        }
+        if (occludedAbove && !isDescendantOrSelf(occludedAncestor, nodeId)) {
+            continue;
+        }
+
+        if (!node.flags.hovered && _activeId == 0) {
             node.flags.hovered = true;
             liveHoverChanged = true;
         }
-        if (insideNow && _activeCursor == CursorKind::Default &&
-            node.computed.cursor != CursorKind::Default) {
+        if (!cursorResolved &&
+            (node.computed.cursor != CursorKind::Default || isHitOccluderNode(node))) {
             _activeCursor = node.computed.cursor;
+            cursorResolved = true;
+        }
+        if (!occludedAbove && isHitOccluderNode(node)) {
+            occludedAbove = true;
+            occludedAncestor = nodeId;
         }
     }
 
@@ -431,18 +634,23 @@ void Context::finalizeLayoutAndEmit() {
     bool scrollHandled = false;
     bool needsRecompute = liveHoverChanged;
 
-    for (int idx = static_cast<int>(nodes.size()) - 1; idx >= 0; idx--) {
-        LayoutNode& node = nodes[static_cast<size_t>(idx)];
+    for (int idx = static_cast<int>(paintOrder.size()) - 1; idx >= 0; idx--) {
+        const NodeId nodeId = paintOrder[static_cast<size_t>(idx)];
+        LayoutNode& node = nodes[static_cast<size_t>(nodeId)];
         if (node.computed.overflow != OverflowMode::Scroll || node.stableKey == 0) {
             continue;
         }
 
         ScrollRuntimeState& state = _scrollStates[node.stableKey];
+        state.lastSeenFrame = _frameIndex;
         state.target.x = std::clamp(state.target.x, 0.0f, node.maxScroll.x);
         state.target.y = std::clamp(state.target.y, 0.0f, node.maxScroll.y);
 
+        const bool insideClip = !node.hasClip || node.clipBox.contains(mousePos);
         if (!scrollHandled &&
+            !node.flags.disabled &&
             (scrollDelta.x != 0.0f || scrollDelta.y != 0.0f) &&
+            insideClip &&
             node.borderBox.contains(mousePos)) {
             state.target.x = std::clamp(
                 state.target.x - scrollDelta.x * kScrollStepPixels,
@@ -459,10 +667,10 @@ void Context::finalizeLayoutAndEmit() {
             const float alpha = 1.0f - std::exp(-kSmoothScrollSpeed * _deltaTime);
             state.current.x += (state.target.x - state.current.x) * alpha;
             state.current.y += (state.target.y - state.current.y) * alpha;
-            if (std::fabs(state.target.x - state.current.x) < 0.25f) {
+            if (std::fabs(state.target.x - state.current.x) < kScrollSnapEpsilon) {
                 state.current.x = state.target.x;
             }
-            if (std::fabs(state.target.y - state.current.y) < 0.25f) {
+            if (std::fabs(state.target.y - state.current.y) < kScrollSnapEpsilon) {
                 state.current.y = state.target.y;
             }
         } else {
@@ -480,7 +688,6 @@ void Context::finalizeLayoutAndEmit() {
         _layout.compute(_viewportSize, _rootFontSize, _styleStore, _fontAtlas);
     }
 
-    double t1 = nowMs();
     _motion.step(
         nodes,
         _deltaTime,
@@ -488,38 +695,29 @@ void Context::finalizeLayoutAndEmit() {
         _viewportSize,
         _rootFontSize,
         _styleStore);
-    gT[1] += nowMs() - t1;
-    double t2 = nowMs();
 
     _previousBounds.clear();
-    for (const LayoutNode& node : nodes) {
-        if (node.stableKey != 0) {
-            _previousBounds[node.stableKey] =
-                CachedNodeBounds{node.borderBox, node.clipBox, node.hasClip};
-        }
-    }
+    _previousOccluders.clear();
+    _paintOrderCounter = 0;
 
-    std::vector<NodeId> roots;
+    roots.clear();
     for (NodeId i = 0; i < static_cast<NodeId>(nodes.size()); i++) {
         if (nodes[static_cast<size_t>(i)].parent == kInvalidNode) {
             roots.push_back(i);
         }
     }
-
-    std::stable_sort(
-        roots.begin(),
-        roots.end(),
-        [&nodes](NodeId a, NodeId b) {
-            return nodes[static_cast<size_t>(a)].computed.zIndex <
-                nodes[static_cast<size_t>(b)].computed.zIndex;
-        });
+    if (hasVaryingZIndex(nodes, roots)) {
+        std::stable_sort(
+            roots.begin(),
+            roots.end(),
+            [&nodes](NodeId a, NodeId b) {
+                return nodes[static_cast<size_t>(a)].computed.zIndex <
+                    nodes[static_cast<size_t>(b)].computed.zIndex;
+            });
+    }
 
     for (NodeId rootId : roots) {
         emitLayoutNode(rootId);
-    }
-    gT[2] += nowMs() - t2;
-    if (++gN == 400) {
-        std::printf("PROF layout %.3f motion %.3f emit %.3f nodes %zu\n", gT[0] / gN, gT[1] / gN, gT[2] / gN, nodes.size());
     }
 }
 
@@ -529,30 +727,33 @@ void Context::emitLayoutNode(NodeId id) {
         return;
     }
 
-    Vec2 pivot(
-        current.borderBox.x + current.borderBox.width * 0.5f,
-        current.borderBox.y + current.borderBox.height * 0.5f);
-    if (current.computed.transformOrigin == AlignMode::Start) {
-        pivot = Vec2(current.borderBox.x, current.borderBox.y);
-    } else if (current.computed.transformOrigin == AlignMode::End) {
-        pivot = Vec2(current.borderBox.right(), current.borderBox.bottom());
-    }
-
-    const Transform2D localTransform = Transform2D::fromTRS(
-        pivot,
-        current.computed.translate,
-        current.computed.scale,
-        current.computed.rotateDegrees);
+    const Transform2D localTransform = computeNodeLocalTransform(current);
     const bool hasLocalTransform = !localTransform.isIdentity();
     if (hasLocalTransform) {
         _drawList.pushTransform(localTransform);
     }
 
-    if (current.hasClip) {
-        _drawList.pushClipRect(current.clipBox, false);
+    const Transform2D worldTransform = _drawList.currentTransform();
+    const Rect worldBorderBox = worldTransform.transformBoundingBox(current.borderBox);
+    const Rect worldClipBox = current.hasClip
+        ? worldTransform.transformBoundingBox(current.clipBox)
+        : Rect();
+    const uint32_t enterOrder = ++_paintOrderCounter;
+
+    if (isHitOccluderNode(current)) {
+        _previousOccluders.push_back(HitOccluder{
+            worldBorderBox,
+            worldClipBox,
+            current.hasClip,
+            enterOrder
+        });
     }
 
-    if (current.computed.backdropBlur > 0.01f) {
+    if (current.hasClip) {
+        _drawList.pushClipRect(worldClipBox, false);
+    }
+
+    if (current.computed.backdropBlur > kMinBackdropBlurRadius) {
         _drawList.addBackdropBlur(
             current.borderBox,
             current.computed.backdropBlur,
@@ -560,7 +761,6 @@ void Context::emitLayoutNode(NodeId id) {
     }
 
     LayerEffectParams layerEffect;
-    layerEffect.bounds = Rect(0.0f, 0.0f, _viewportSize.x, _viewportSize.y);
     layerEffect.opacity = current.computed.opacity;
     layerEffect.blurRadius = current.computed.blur;
     layerEffect.brightness = current.computed.brightness;
@@ -570,6 +770,31 @@ void Context::emitLayoutNode(NodeId id) {
     const float localOpacity = isolateLayer ? 1.0f : current.computed.opacity;
 
     if (isolateLayer) {
+        Rect subtreeBounds(
+            current.borderBox.x,
+            current.borderBox.y,
+            current.borderBox.width,
+            current.borderBox.height);
+        float selfExpand = current.computed.outlineWidth;
+        if (current.computed.outerShadow.isVisible()) {
+            const float shadowReach = std::max(
+                std::fabs(current.computed.outerShadow.offset.x),
+                std::fabs(current.computed.outerShadow.offset.y)) +
+                std::max(0.0f, current.computed.outerShadow.spread) +
+                std::max(0.0f, current.computed.outerShadow.blur) * kShadowExtentFactor;
+            selfExpand = std::max(selfExpand, shadowReach);
+        }
+        subtreeBounds = Rect(
+            subtreeBounds.x - selfExpand,
+            subtreeBounds.y - selfExpand,
+            subtreeBounds.width + selfExpand * 2.0f,
+            subtreeBounds.height + selfExpand * 2.0f);
+        for (NodeId childId : current.children) {
+            subtreeBounds = unionRect(subtreeBounds, computeSubtreeBounds(childId));
+        }
+        layerEffect.bounds = subtreeBounds.isEmpty()
+            ? Rect(0.0f, 0.0f, _viewportSize.x, _viewportSize.y)
+            : subtreeBounds;
         _drawList.pushEffectLayer(layerEffect);
     }
 
@@ -611,7 +836,7 @@ void Context::emitLayoutNode(NodeId id) {
         textStyle.textShadow.color = current.computed.textShadow.color.withOpacity(localOpacity);
         drawText(
             current.textContent,
-            Vec2(current.contentBox.x, current.contentBox.y),
+            Vec2(current.contentBox.x - current.scrollOffset.x, current.contentBox.y),
             textStyle,
             current.contentBox.width);
     }
@@ -626,7 +851,7 @@ void Context::emitLayoutNode(NodeId id) {
         auto addSegmentQuad = [this, &checkColor](const Vec2& a, const Vec2& c, float thickness) {
             const Vec2 dir = c - a;
             const float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
-            if (len <= 0.001f) {
+            if (len <= kMinSegmentLength) {
                 return;
             }
             const Vec2 normal(-dir.y / len * thickness * 0.5f, dir.x / len * thickness * 0.5f);
@@ -643,17 +868,18 @@ void Context::emitLayoutNode(NodeId id) {
             _drawList.addTriangle(v0, v2, v3);
         };
 
-        addSegmentQuad(p0, p1, 2.2f);
-        addSegmentQuad(p1, p2, 2.2f);
+        addSegmentQuad(p0, p1, kCheckmarkThickness);
+        addSegmentQuad(p1, p2, kCheckmarkThickness);
     } else if (current.overlay == NodeVisualOverlay::Caret) {
-        const float caretX = std::min(
-            current.contentBox.right() - 1.5f,
-            current.contentBox.x + current.caretOffsetX);
-        const float caretH = std::max(14.0f, current.computed.fontSize * 1.15f);
+        const float caretX = std::clamp(
+            current.contentBox.x + current.caretOffsetX - current.scrollOffset.x,
+            current.contentBox.x,
+            std::max(current.contentBox.x, current.contentBox.right() - kCaretRightMargin));
+        const float caretH = std::max(kMinCaretHeight, current.computed.fontSize * kCaretHeightScale);
         const float caretY = current.contentBox.y +
             std::max(0.0f, (current.contentBox.height - caretH) * 0.5f);
         _drawList.addFilledRect(
-            Rect(caretX, caretY, 2.0f, caretH),
+            Rect(caretX, caretY, kCaretWidth, caretH),
             current.computed.textColor.withOpacity(localOpacity));
     }
 
@@ -661,16 +887,34 @@ void Context::emitLayoutNode(NodeId id) {
         _drawList.popClipRect();
     }
 
-    std::vector<NodeId> orderedChildren = current.children;
-    std::stable_sort(
-        orderedChildren.begin(),
-        orderedChildren.end(),
-        [this](NodeId a, NodeId b) {
-            return _layout.node(a).computed.zIndex < _layout.node(b).computed.zIndex;
-        });
+    if (!current.children.empty()) {
+        const auto allNodes = _layout.nodes();
+        if (!hasVaryingZIndex(allNodes, current.children)) {
+            for (NodeId childId : current.children) {
+                emitLayoutNode(childId);
+            }
+        } else {
+            std::vector<NodeId> orderedChildren = current.children;
+            std::stable_sort(
+                orderedChildren.begin(),
+                orderedChildren.end(),
+                [this](NodeId a, NodeId b) {
+                    return _layout.node(a).computed.zIndex < _layout.node(b).computed.zIndex;
+                });
+            for (NodeId childId : orderedChildren) {
+                emitLayoutNode(childId);
+            }
+        }
+    }
 
-    for (NodeId childId : orderedChildren) {
-        emitLayoutNode(childId);
+    if (current.stableKey != 0) {
+        _previousBounds[current.stableKey] = CachedNodeBounds{
+            worldBorderBox,
+            worldClipBox,
+            current.hasClip,
+            enterOrder,
+            _paintOrderCounter
+        };
     }
 
     if (isolateLayer) {
@@ -679,6 +923,23 @@ void Context::emitLayoutNode(NodeId id) {
 
     if (hasLocalTransform) {
         _drawList.popTransform();
+    }
+}
+
+void Context::pruneRetainedStates() {
+    for (auto it = _scrollStates.begin(); it != _scrollStates.end();) {
+        if (it->second.lastSeenFrame != _frameIndex) {
+            it = _scrollStates.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = _textEditStates.begin(); it != _textEditStates.end();) {
+        if (it->second.lastSeenFrame != _frameIndex) {
+            it = _textEditStates.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -735,5 +996,4 @@ void setVar(std::string_view name, int pixels) {
         gCurrentContext->setVar(name, pixels);
     }
 }
-
 }

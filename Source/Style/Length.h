@@ -8,8 +8,11 @@
 #include <string_view>
 
 namespace holo {
-
 class StyleStore;
+
+inline constexpr float kDefaultEvalFontSize = 16.0f;
+inline constexpr float kDefaultViewportWidth = 1280.0f;
+inline constexpr float kDefaultViewportHeight = 720.0f;
 
 struct AutoTag {
 };
@@ -37,10 +40,11 @@ enum class LengthUnit : uint8_t {
 
 struct LengthEvalContext {
     float parentExtent = 0.0f;
-    float fontSize = 16.0f;
-    float rootFontSize = 16.0f;
-    Vec2 viewportSize = Vec2(1280.0f, 720.0f);
+    float fontSize = kDefaultEvalFontSize;
+    float rootFontSize = kDefaultEvalFontSize;
+    Vec2 viewportSize = Vec2(kDefaultViewportWidth, kDefaultViewportHeight);
     const StyleStore* store = nullptr;
+    int varDepth = 0;
 };
 
 class Length {
@@ -73,7 +77,6 @@ private:
 
     LengthUnit _unit = LengthUnit::Unset;
     float _scalar = 0.0f;
-    std::string _varName;
     std::shared_ptr<const CompoundExpr> _compound;
 };
 
@@ -94,5 +97,4 @@ Length operator-(const Length& lhs, const Length& rhs);
 Length operator*(const Length& lhs, float factor);
 Length operator*(float factor, const Length& rhs);
 Length operator/(const Length& lhs, float divisor);
-
 }

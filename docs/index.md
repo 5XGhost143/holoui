@@ -44,8 +44,25 @@ When included as a subdirectory (`PROJECT_IS_TOP_LEVEL` is `FALSE`), HoloUI buil
 - **CMake**: Version 3.21 or newer.
 - **Graphics SDKs**:
   - **OpenGL**: System OpenGL library discovered via `find_package(OpenGL REQUIRED)`.
-  - **Vulkan**: Official LunarG Vulkan SDK (`find_package(Vulkan REQUIRED COMPONENTS glslc)`), used at build time to compile `Source/Shader/Vulkan/*` into embedded SPIR-V bytecode.
-  - **Direct3D 11 & 12 (Windows)**: Official Windows 10/11 SDK (`fxc.exe`, `d3d11.lib`, `d3d12.lib`, `dxgi.lib`), used at build time to compile `Source/Shader/D3D11/*` and `Source/Shader/D3D12/*` into embedded DXBC bytecode.
+  - **Shader Toolchain (Single-Source HLSL)**: All GPU shaders live in `Source/Shader/UI.hlsl` and `Source/Shader/Effect.hlsl` and are compiled at build time:
+    - **Vulkan**: `dxc -spirv` (LunarG Vulkan SDK) into embedded SPIR-V bytecode (`HOLO_HAS_VULKAN`).
+    - **OpenGL**: `dxc -spirv` + `spirv-cross` (LunarG Vulkan SDK) into embedded GLSL 330 Core (`HOLO_HAS_OPENGL`).
+    - **Direct3D 12 (Windows)**: `dxc` (Windows 10/11 SDK) into embedded Shader Model 6.0 DXIL bytecode (`HOLO_HAS_D3D12`).
+    - **Direct3D 11 (Windows)**: `fxc` (Windows 10/11 SDK) into embedded Shader Model 5.0 DXBC bytecode (`HOLO_HAS_D3D11`).
+
+---
+
+## Documentation Map
+
+| Guide | Topics Covered |
+| --- | --- |
+| [Core & Input](core-and-input.md) | `holo::Context`, frame lifecycle, thread-local binding, `PlatformCapabilities`, `InputState`, `Key`, `MouseButton`, occlusion hit-testing |
+| [Widgets](widgets.md) | `window`, `box`, `scrollArea`, `end`, `text`, `button`, `checkbox`, `toggle`, `slider`, `textInput`, `image`, `separator` |
+| [Styling & Theming](styling-and-theming.md) | `Style` builder, `Length` units (`px`, `%`, `vw`, `vh`, `em`, `rem`, `calc`, `clamp`), CSS variables, `Light`/`Dark` themes, pseudo-states, container queries |
+| [Layout Engine](layout-engine.md) | `LayoutEngine`, `LayoutNode`, border-box model, Flexbox, CSS Grid (`fr`, `minmax`, `repeat`, `AutoFill`), `Absolute` positioning, scrolling |
+| [Motion & Effects](motion-and-effects.md) | `EasingCurve`, cubic-bezier, spring physics, property transitions, `Keyframes`, `backdropBlur`, `blur`, `opacity`, CSS filters |
+| [Drawing & Typography](drawing-and-typography.md) | `Color`, `Brush`, `Shadow`, `DrawList`, `TrueTypeFont`, `FontAtlas`, `TextLayout`, `Utf8`, `Vec2`, `Rect`, `CornerRadii`, `Transform2D` |
+| [Graphics Backends](backends.md) | `OpenGLBackend`, `VulkanBackend`, `D3D11Backend`, `D3D12Backend`, texture management, backdrop blur integration |
 
 ---
 

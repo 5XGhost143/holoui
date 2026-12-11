@@ -3,7 +3,6 @@
 #include "Geometry/Vec2.h"
 
 namespace holo {
-
 struct Rect {
     float x = 0.0f;
     float y = 0.0f;
@@ -50,5 +49,4 @@ struct Rect {
         return !(*this == other);
     }
 };
-
 }

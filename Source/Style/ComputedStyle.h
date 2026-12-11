@@ -14,7 +14,6 @@
 #include <string>
 
 namespace holo {
-
 struct StyleResolveContext {
     Vec2 parentSize = Vec2(0.0f, 0.0f);
     Vec2 viewportSize = Vec2(1280.0f, 720.0f);
@@ -134,6 +133,9 @@ struct ComputedStyle {
         const Style& declared,
         const ComputedStyle* parentComputed,
         const StyleResolveContext& context);
-};
 
+private:
+    static bool hasActiveOverrides(const Style& declared, const StyleResolveContext& context);
+    static Style flattenActiveStates(const Style& declared, const StyleResolveContext& context);
+};
 }

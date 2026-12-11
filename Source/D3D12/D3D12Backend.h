@@ -13,12 +13,12 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
 
 namespace holo {
-
 class D3D12Backend {
 public:
     D3D12Backend(
@@ -40,12 +40,17 @@ public:
     void setBackdropTexture(TextureId textureId);
 
     TextureId createTextureRgba8(int width, int height, const uint8_t* pixels);
+    TextureId registerExternalTexture(
+        ID3D12Resource* resource,
+        DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM);
     void destroyTexture(TextureId textureId);
 
 private:
     static constexpr size_t kFramesInFlight = 3;
     static constexpr UINT kMaxSrvDescriptors = 512;
     static constexpr UINT kMaxRtvDescriptors = 64;
+    static constexpr UINT kInvalidDescriptorSlot = UINT32_MAX;
+    static constexpr size_t kInvalidTargetSlot = static_cast<size_t>(-1);
 
     struct UploadBuffer {
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
@@ -55,7 +60,7 @@ private:
 
     struct GpuTexture {
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-        UINT srvIndex = 0;
+        UINT srvIndex = kInvalidDescriptorSlot;
         int width = 0;
         int height = 0;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
@@ -63,12 +68,14 @@ private:
 
     struct OffscreenTarget {
         GpuTexture color;
-        UINT rtvIndex = 0;
+        UINT rtvIndex = kInvalidDescriptorSlot;
     };
 
     bool initializeResources();
     UINT allocateSrvSlot();
-    void freeSrvSlot(UINT index);
+    void freeSrvSlotImmediate(UINT index);
+    void retireResource(Microsoft::WRL::ComPtr<ID3D12Resource> resource);
+    void retireSrvSlot(UINT index);
     D3D12_CPU_DESCRIPTOR_HANDLE srvCpuHandle(UINT index) const;
     D3D12_GPU_DESCRIPTOR_HANDLE srvGpuHandle(UINT index) const;
     D3D12_CPU_DESCRIPTOR_HANDLE rtvCpuHandle(UINT index) const;
@@ -135,6 +142,8 @@ private:
     std::array<UploadBuffer, kFramesInFlight> _indexBuffers{};
     std::array<UploadBuffer, kFramesInFlight> _effectQuadBuffers{};
     std::array<UploadBuffer, kFramesInFlight> _atlasStagingBuffers{};
+    std::array<std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>, kFramesInFlight> _retiredResources{};
+    std::array<std::vector<UINT>, kFramesInFlight> _retiredSrvSlots{};
     size_t _frameSlot = 0;
 
     GpuTexture _whiteTexture;
@@ -153,5 +162,4 @@ private:
     TextureId _backdropTexture = kNoTexture;
     bool _isInitialized = false;
 };
-
 }

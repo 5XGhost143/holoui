@@ -1,5 +1,7 @@
 Build/
 build/
+CMakeFiles/
+CMakeCache.txt
 .vs/
 .vscode/
 .cache/

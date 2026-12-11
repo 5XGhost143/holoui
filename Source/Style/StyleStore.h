@@ -4,12 +4,12 @@
 #include "Style/Length.h"
 #include "Style/Theme.h"
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 
 namespace holo {
-
 class StyleStore {
 public:
     StyleStore();
@@ -28,9 +28,20 @@ public:
         float fallbackPixels = 0.0f) const;
 
 private:
+    struct TransparentStringHash {
+        using is_transparent = void;
+
+        size_t operator()(std::string_view key) const {
+            return std::hash<std::string_view>{}(key);
+        }
+    };
+
+    using ColorMap = std::unordered_map<std::string, Color, TransparentStringHash, std::equal_to<>>;
+    using LengthMap = std::unordered_map<std::string, Length, TransparentStringHash, std::equal_to<>>;
+
     struct ThemePalette {
-        std::unordered_map<std::string, Color> colors;
-        std::unordered_map<std::string, Length> lengths;
+        ColorMap colors;
+        LengthMap lengths;
     };
 
     void populateThemeDefaults();
@@ -38,8 +49,7 @@ private:
     Theme _theme = Theme::Dark;
     ThemePalette _darkDefaults;
     ThemePalette _lightDefaults;
-    std::unordered_map<std::string, Color> _userColors;
-    std::unordered_map<std::string, Length> _userLengths;
+    ColorMap _userColors;
+    LengthMap _userLengths;
 };
-
 }

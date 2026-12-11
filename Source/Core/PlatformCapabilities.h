@@ -1,10 +1,13 @@
 #pragma once
 
 namespace holo {
-
 struct PlatformCapabilities {
     static constexpr bool hasOpenGL() {
+#if defined(HOLO_HAS_OPENGL)
         return true;
+#else
+        return false;
+#endif
     }
 
     static constexpr bool hasVulkan() {
@@ -31,5 +34,4 @@ struct PlatformCapabilities {
 #endif
     }
 };
-
 }

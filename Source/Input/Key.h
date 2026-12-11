@@ -3,7 +3,6 @@
 #include <cstdint>
 
 namespace holo {
-
 enum class MouseButton : uint8_t {
     Left = 0,
     Right = 1,
@@ -30,5 +29,4 @@ enum class Key : uint16_t {
     X,
     Z
 };
-
 }

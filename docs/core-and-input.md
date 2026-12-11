@@ -107,7 +107,9 @@ During `endFrame`:
 4. Ancestor interaction flags (`hasFocusedChild`, `hasHoveredChild`, `hasActiveChild`) propagate up the `LayoutNode` tree so `.when(holo::hasFocusedChild, ...)` rules take effect before layout solving.
 5. `LayoutEngine::compute(...)` resolves all styles, intrinsic text/widget measurements, Flexbox lines, CSS Grid tracks, `Absolute` offsets, scroll offsets, and container queries (`widthBelow`, etc.).
 6. `MotionEngine::step(...)` updates active property transitions and `@keyframes` animations across all nodes using `stableKey`.
-7. Nodes are traversed in `zIndex`-ordered paint sequence to emit batched SDF shapes, text glyphs, `BackdropBlur` commands, and `PushLayer`/`PopLayer` filter/opacity groups into `drawList()`, while caching final node bounds for next-frame hit testing.
+7. Nodes are traversed in `zIndex`-ordered paint sequence to emit batched SDF shapes, text glyphs, `BackdropBlur` commands, and `PushLayer`/`PopLayer` filter/opacity groups into `drawList()`, while caching final transformed bounds and paint-order occlusion intervals for next-frame hit testing.
+
+> **Hit-Testing & Occlusion**: When a higher `zIndex` panel or overlapping window covers a widget underneath, HoloUI records paint-order occlusion intervals during `endFrame()` so hover, clicks, cursor changes, and scroll events are automatically blocked on covered widgets.
 
 ---
 

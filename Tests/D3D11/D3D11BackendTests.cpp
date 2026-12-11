@@ -7,9 +7,7 @@
 #include <cstdint>
 
 namespace {
-
 using Microsoft::WRL::ComPtr;
-
 }
 
 HOLO_TEST(D3D11Render_WhenShapesTextBackdropBlurAndOpacityGroupDrawn_MatchesExpectedPixels) {
@@ -117,6 +115,16 @@ HOLO_TEST(D3D11Render_WhenShapesTextBackdropBlurAndOpacityGroupDrawn_MatchesExpe
     holo::end();
     holo::end();
 
+    holo::box(
+        holo::style().position(holo::Absolute).left(20).top(130).width(40).height(24).background("#ff0000"));
+    holo::end();
+    holo::box(
+        holo::style().position(holo::Absolute).left(60).top(130).width(40).height(24).background("#0000ff"));
+    holo::end();
+    holo::box(
+        holo::style().position(holo::Absolute).left(30).top(132).width(60).height(20).backdropBlur(10.0f));
+    holo::end();
+
     ui.endFrame();
 
     backend.render();
@@ -156,6 +164,9 @@ HOLO_TEST(D3D11Render_WhenShapesTextBackdropBlurAndOpacityGroupDrawn_MatchesExpe
 
     const auto groupOverlap = readPx(155, 105);
     HOLO_EXPECT(groupOverlap[0] >= 120 && groupOverlap[0] <= 136);
+
+    const auto blurredSeam = readPx(58, 142);
+    HOLO_EXPECT(blurredSeam[0] > 35 && blurredSeam[2] > 35);
 
     ctx->Unmap(stagingTex.Get(), 0);
 }

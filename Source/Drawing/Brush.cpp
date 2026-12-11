@@ -1,7 +1,6 @@
 #include "Drawing/Brush.h"
 
 namespace holo {
-
 Brush Brush::none() {
     Brush brush;
     brush.kind = BrushKind::None;
@@ -71,5 +70,4 @@ Brush radialGradient(const Color& centerColor, const Color& edgeColor) {
 Brush radialGradient(std::string_view centerHex, std::string_view edgeHex) {
     return Brush::radial(Color::fromHex(centerHex), Color::fromHex(edgeHex));
 }
-
 }

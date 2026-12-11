@@ -8,7 +8,6 @@
 #include <string_view>
 
 namespace holo {
-
 void window(std::string_view title, const Style& customStyle = Style());
 void box(const Style& customStyle = Style());
 void scrollArea(const Style& customStyle = Style());
@@ -46,5 +45,4 @@ void image(
     const Vec2& size,
     const Style& customStyle = Style());
 void separator(const Style& customStyle = Style());
-
 }

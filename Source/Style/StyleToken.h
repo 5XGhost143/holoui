@@ -10,7 +10,6 @@
 #include <string_view>
 
 namespace holo {
-
 class StyleStore;
 
 struct VariableRef {
@@ -81,5 +80,4 @@ private:
     Brush _brush = Brush::none();
     ColorSpec _colorSpec;
 };
-
 }

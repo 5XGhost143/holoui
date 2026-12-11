@@ -12,7 +12,6 @@
 #include <vector>
 
 namespace holo {
-
 inline constexpr TextureId kFontAtlasTexture = 0xFFFFFFFFFFFFFFFEULL;
 
 struct FontMetrics {
@@ -30,6 +29,7 @@ struct AtlasGlyph {
     Vec2 bearing;
     float advanceX = 0.0f;
     bool hasGeometry = false;
+    uint32_t fontSlot = 0;
 };
 
 class FontAtlas {
@@ -46,8 +46,19 @@ public:
         uint32_t codepoint,
         float fontSize,
         int fontWeight);
+    const AtlasGlyph& queryGlyphForSlot(
+        uint32_t primarySlot,
+        uint32_t codepoint,
+        float fontSize,
+        int fontWeight);
+    uint32_t findFontSlot(std::string_view familyName) const;
     float kerning(
         std::string_view familyName,
+        uint32_t leftGlyphIndex,
+        uint32_t rightGlyphIndex,
+        float fontSize) const;
+    float kerningForSlot(
+        uint32_t fontSlot,
         uint32_t leftGlyphIndex,
         uint32_t rightGlyphIndex,
         float fontSize) const;
@@ -58,6 +69,16 @@ public:
     uint64_t revision() const;
 
 private:
+    struct FamilyNameHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view name) const;
+    };
+
+    struct FamilyNameEqual {
+        using is_transparent = void;
+        bool operator()(std::string_view lhs, std::string_view rhs) const;
+    };
+
     struct GlyphCacheKey {
         uint32_t fontSlot = 0;
         uint32_t glyphIndex = 0;
@@ -77,8 +98,8 @@ private:
     };
 
     uint32_t resolveFontSlot(std::string_view familyName) const;
-    void ensureCapacityForRect(int requiredWidth, int requiredHeight, int& outX, int& outY);
-    void growAtlas(int newWidth, int newHeight);
+    bool ensureCapacityForRect(int requiredWidth, int requiredHeight, int& outX, int& outY);
+    bool growAtlas(int newWidth, int newHeight);
     void refreshCachedUvs();
 
     struct StoredGlyph {
@@ -90,7 +111,7 @@ private:
     };
 
     std::vector<TrueTypeFont> _fonts;
-    std::unordered_map<std::string, uint32_t> _familyToSlot;
+    std::unordered_map<std::string, uint32_t, FamilyNameHash, FamilyNameEqual> _familyToSlot;
     std::unordered_map<GlyphCacheKey, StoredGlyph, GlyphCacheKeyHasher> _glyphCache;
 
     std::vector<uint8_t> _pixels;
@@ -102,5 +123,4 @@ private:
     uint64_t _revision = 1;
     uint32_t _defaultFontSlot = 0;
 };
-
 }

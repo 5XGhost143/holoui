@@ -24,16 +24,19 @@ function Resolve-ToolPath {
     throw "Required tool not found: $CommandName"
 }
 
+$vsBase64 = "C:\Program Files\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake"
+$vsBase86 = "C:\Program Files (x86)\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake"
+
 $cmakeExe = Resolve-ToolPath "cmake" @(
     "C:\Program Files\CMake\bin\cmake.exe",
-    "C:\Program Files\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe",
-    "C:\Program Files (x86)\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+    "$vsBase64\CMake\bin\cmake.exe",
+    "$vsBase86\CMake\bin\cmake.exe"
 )
 
 $ninjaExe = Resolve-ToolPath "ninja" @(
     "C:\Program Files\Ninja\ninja.exe",
-    "C:\Program Files\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe",
-    "C:\Program Files (x86)\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"
+    "$vsBase64\Ninja\ninja.exe",
+    "$vsBase86\Ninja\ninja.exe"
 )
 
 $clangCxx = Resolve-ToolPath "clang++" @(

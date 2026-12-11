@@ -21,7 +21,6 @@
 #include <GL/gl.h>
 
 namespace {
-
 #if defined(_WIN32)
 
 using WglCreateContextAttribsArbFn = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
@@ -202,7 +201,6 @@ std::array<uint8_t, 4> readTopLeftPixel(int viewportHeight, int x, int y) {
     glReadPixels(x, glY, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
     return pixel;
 }
-
 }
 
 HOLO_TEST(Render_WhenFilledRectAndClipDrawn_RendersExpectedPixelsAndRestoresState) {
@@ -519,4 +517,42 @@ HOLO_TEST(Render_WhenGrayscaleAndOpacityGroupApplied_DesaturatesAndCompositesChi
 
     const auto overlapPx = readTopLeftPixel(kHeight, 110, 40);
     HOLO_EXPECT(overlapPx[0] >= 120 && overlapPx[0] <= 136);
+}
+
+HOLO_TEST(Render_WhenLayerBlurApplied_PreservesBackgroundOutsideBlurredElementBounds) {
+    constexpr int kWidth = 160;
+    constexpr int kHeight = 120;
+    ScopedTestGlContext glContext(kWidth, kHeight);
+    if (!glContext.isAvailable()) {
+        return;
+    }
+
+    holo::Context ui;
+    holo::OpenGLBackend backend(ui);
+    HOLO_EXPECT(backend.isValid());
+
+    glViewport(0, 0, kWidth, kHeight);
+    glClearColor(0.0f, 0.8f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    ui.beginFrame(static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 0.0f, false);
+    holo::box(
+        holo::style()
+            .position(holo::Absolute)
+            .left(90)
+            .top(30)
+            .width(40)
+            .height(40)
+            .background("#ff0000")
+            .blur(6.0f));
+    holo::end();
+    ui.endFrame();
+
+    backend.render();
+    glFinish();
+
+    const auto untouchedLeft = readTopLeftPixel(kHeight, 20, 50);
+    const auto blurredCenter = readTopLeftPixel(kHeight, 110, 50);
+    HOLO_EXPECT(untouchedLeft[0] <= 5 && untouchedLeft[1] >= 195);
+    HOLO_EXPECT(blurredCenter[0] >= 150);
 }

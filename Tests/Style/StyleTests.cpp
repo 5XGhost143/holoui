@@ -138,3 +138,68 @@ HOLO_TEST(StatesAndConditions_WhenPseudoStatesAndContainerQueriesMatch_AppliesOv
     HOLO_EXPECT(computed.borderColor == holo::Color::fromHex("#22c55e"));
     HOLO_EXPECT_NEAR(computed.scale.x, 0.97f, 0.001f);
 }
+
+HOLO_TEST(Resolve_WhenCyclicCssVarDefined_TerminatesWithFallbackValue) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+    holo::setVar("cycle-a", holo::var("cycle-b"));
+    holo::setVar("cycle-b", holo::var("cycle-a"));
+
+    const auto cyclicStyle = holo::style().width(holo::var("cycle-a")).height(48);
+    const holo::ComputedStyle computed = ui.resolveStyle(cyclicStyle);
+    ui.endFrame();
+
+    HOLO_EXPECT(computed.width.has_value());
+    HOLO_EXPECT_NEAR(*computed.width, 0.0f, 0.001f);
+    HOLO_EXPECT(computed.height.has_value());
+    HOLO_EXPECT_NEAR(*computed.height, 48.0f, 0.001f);
+}
+
+HOLO_TEST(Resolve_WhenCheckedAndDisabledOrNestedWhenHover_PreservesCheckedAndAppliesNestedHover) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    const auto toggleDecl = holo::style()
+        .background("#222222")
+        .checked(holo::style().background("#4a8cff"))
+        .disabled(holo::style().opacity(0.45f))
+        .when(holo::widthBelow(500), holo::style().hover(holo::style().borderColor("#10b981")));
+
+    holo::StyleResolveContext eval;
+    eval.parentSize = holo::Vec2(400.0f, 200.0f);
+    eval.containerWidth = 400.0f;
+    eval.viewportSize = ui.viewportSize();
+    eval.store = &ui.styleStore();
+    eval.checked = true;
+    eval.disabled = true;
+    eval.hovered = false;
+
+    const holo::ComputedStyle checkedDisabled = holo::ComputedStyle::resolve(toggleDecl, nullptr, eval);
+    HOLO_EXPECT(checkedDisabled.background.startColor == holo::Color::fromHex("#4a8cff"));
+    HOLO_EXPECT_NEAR(checkedDisabled.opacity, 0.45f, 0.001f);
+
+    eval.disabled = false;
+    eval.hovered = true;
+    const holo::ComputedStyle nestedHovered = holo::ComputedStyle::resolve(toggleDecl, nullptr, eval);
+    ui.endFrame();
+
+    HOLO_EXPECT(nestedHovered.borderColor == holo::Color::fromHex("#10b981"));
+}
+
+HOLO_TEST(FluentOverloads_WhenCenterPassedToJustifyAndStartPassedToAlign_MapsAxesCleanly) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    const auto decl = holo::style()
+        .flex(holo::Row)
+        .justify(holo::Center)
+        .align(holo::Start)
+        .alignSelf(holo::End);
+    const holo::ComputedStyle computed = ui.resolveStyle(decl);
+    ui.endFrame();
+
+    HOLO_EXPECT(computed.justifyContent == holo::JustifyContent::Center);
+    HOLO_EXPECT(computed.alignItems == holo::AlignMode::Start);
+    HOLO_EXPECT(computed.alignSelf.has_value());
+    HOLO_EXPECT(*computed.alignSelf == holo::AlignMode::End);
+}

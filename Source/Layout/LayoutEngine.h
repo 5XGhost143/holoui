@@ -9,7 +9,6 @@
 #include <vector>
 
 namespace holo {
-
 class LayoutEngine {
 public:
     void clear();
@@ -97,5 +96,4 @@ private:
     std::vector<ResolveState> _resolveStates;
     std::vector<MeasureEntry> _measureEntries;
 };
-
 }

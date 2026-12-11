@@ -1,29 +1,63 @@
-cbuffer EffectConstants : register(b0) {
+#if defined(HOLO_TARGET_VULKAN)
+#define HOLO_LOC(n) [[vk::location(n)]]
+struct EffectConstantsData {
+    float4 viewportAndPad;
+    float4 effectModeAndStep;
+    float4 colorAdjust;
+    float4 maskBox;
+    float4 maskRadii;
+};
+[[vk::push_constant]] EffectConstantsData uEffectConstants;
+#define uViewportAndPad uEffectConstants.viewportAndPad
+#define uEffectModeAndStep uEffectConstants.effectModeAndStep
+#define uColorAdjust uEffectConstants.colorAdjust
+#define uMaskBox uEffectConstants.maskBox
+#define uMaskRadii uEffectConstants.maskRadii
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
+#elif defined(HOLO_TARGET_OPENGL)
+#define HOLO_LOC(n) [[vk::location(n)]]
+cbuffer EffectRootConstants : register(b0) {
     float4 uViewportAndPad;
-    float4 uModeAndStep;
+    float4 uEffectModeAndStep;
     float4 uColorAdjust;
     float4 uMaskBox;
     float4 uMaskRadii;
 };
-
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
+#else
+#define HOLO_LOC(n)
+cbuffer EffectRootConstants : register(b0) {
+    float4 uViewportAndPad;
+    float4 uEffectModeAndStep;
+    float4 uColorAdjust;
+    float4 uMaskBox;
+    float4 uMaskRadii;
+};
 Texture2D uTexture : register(t0);
 SamplerState uSampler : register(s0);
+#endif
 
 struct VsInput {
-    float2 position : POSITION;
-    float2 uv : TEXCOORD0;
+    HOLO_LOC(0) float2 position : POSITION;
+    HOLO_LOC(1) float2 uv : TEXCOORD0;
 };
 
 struct PsInput {
     float4 position : SV_POSITION;
-    float2 screenPos : TEXCOORD0;
-    float2 uv : TEXCOORD1;
+    HOLO_LOC(0) float2 screenPos : TEXCOORD0;
+    HOLO_LOC(1) float2 uv : TEXCOORD1;
 };
 
 PsInput vsMain(VsInput input) {
     PsInput output;
     float2 normalized = (input.position / uViewportAndPad.xy) * 2.0 - 1.0;
+#if defined(HOLO_TARGET_VULKAN)
+    output.position = float4(normalized.x, normalized.y, 0.0, 1.0);
+#else
     output.position = float4(normalized.x, -normalized.y, 0.0, 1.0);
+#endif
     output.screenPos = input.position;
     output.uv = input.uv;
     return output;
@@ -67,9 +101,9 @@ float4 sampleGaussian1D(float2 uv, float2 texelStep, float blurRadius) {
 }
 
 float4 psMain(PsInput input) : SV_TARGET {
-    int mode = int(uModeAndStep.x + 0.5);
+    int mode = int(uEffectModeAndStep.x + 0.5);
     if (mode == 0) {
-        return sampleGaussian1D(input.uv, uModeAndStep.yz, uModeAndStep.w);
+        return sampleGaussian1D(input.uv, uEffectModeAndStep.yz, uEffectModeAndStep.w);
     }
 
     float4 samplePremul = uTexture.Sample(uSampler, input.uv);

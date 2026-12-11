@@ -15,7 +15,6 @@
 #include <vector>
 
 namespace holo {
-
 class Keyframes;
 
 class Style {
@@ -94,8 +93,11 @@ public:
     Style rowGap(const Length& value) const;
     Style columnGap(const Length& value) const;
     Style justify(JustifyContent value) const;
+    Style justify(AlignMode value) const;
     Style align(AlignMode value) const;
+    Style align(JustifyContent value) const;
     Style alignSelf(AlignMode value) const;
+    Style alignSelf(JustifyContent value) const;
     Style grow(float value) const;
     Style shrink(float value) const;
     Style wrap(bool enabled) const;
@@ -188,6 +190,13 @@ public:
 
     Style mergedWith(const Style& overrideStyle) const;
     Style childStyleFor(WidgetType targetWidget) const;
+    bool hasChildRules() const;
+    const std::vector<TransitionSpec>& transitions() const;
+
+private:
+    friend struct ComputedStyle;
+    friend class LayoutEngine;
+    friend class MotionEngine;
 
     Length _width;
     Length _height;
@@ -305,5 +314,4 @@ private:
 };
 
 Keyframes keyframes();
-
 }

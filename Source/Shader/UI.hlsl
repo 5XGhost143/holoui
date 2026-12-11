@@ -1,36 +1,58 @@
+#if defined(HOLO_TARGET_VULKAN)
+#define HOLO_LOC(n) [[vk::location(n)]]
+struct UiConstantsData {
+    float2 viewportSize;
+};
+[[vk::push_constant]] UiConstantsData uConstants;
+#define uViewportSize uConstants.viewportSize
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
+#elif defined(HOLO_TARGET_OPENGL)
+#define HOLO_LOC(n) [[vk::location(n)]]
 cbuffer UiRootConstants : register(b0) {
     float2 uViewportSize;
 };
-
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
+[[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
+#else
+#define HOLO_LOC(n)
+cbuffer UiRootConstants : register(b0) {
+    float2 uViewportSize;
+};
 Texture2D uTexture : register(t0);
 SamplerState uSampler : register(s0);
+#endif
 
 struct VsInput {
-    float2 position : POSITION;
-    float2 uv : TEXCOORD0;
-    float4 primaryColor : COLOR0;
-    float4 secondaryColor : COLOR1;
-    float4 borderColor : COLOR2;
-    float4 rectGeometry : TEXCOORD1;
-    float4 cornerRadii : TEXCOORD2;
-    float4 params : TEXCOORD3;
+    HOLO_LOC(0) float2 position : POSITION;
+    HOLO_LOC(1) float2 uv : TEXCOORD0;
+    HOLO_LOC(2) float4 primaryColor : COLOR0;
+    HOLO_LOC(3) float4 secondaryColor : COLOR1;
+    HOLO_LOC(4) float4 borderColor : COLOR2;
+    HOLO_LOC(5) float4 rectGeometry : TEXCOORD1;
+    HOLO_LOC(6) float4 cornerRadii : TEXCOORD2;
+    HOLO_LOC(7) float4 params : TEXCOORD3;
 };
 
 struct PsInput {
     float4 position : SV_POSITION;
-    float2 uv : TEXCOORD0;
-    float4 primaryColor : COLOR0;
-    float4 secondaryColor : COLOR1;
-    float4 borderColor : COLOR2;
-    float4 rectGeometry : TEXCOORD1;
-    nointerpolation float4 cornerRadii : TEXCOORD2;
-    nointerpolation float4 params : TEXCOORD3;
+    HOLO_LOC(0) float2 uv : TEXCOORD0;
+    HOLO_LOC(1) float4 primaryColor : COLOR0;
+    HOLO_LOC(2) float4 secondaryColor : COLOR1;
+    HOLO_LOC(3) float4 borderColor : COLOR2;
+    HOLO_LOC(4) float4 rectGeometry : TEXCOORD1;
+    HOLO_LOC(5) nointerpolation float4 cornerRadii : TEXCOORD2;
+    HOLO_LOC(6) nointerpolation float4 params : TEXCOORD3;
 };
 
 PsInput vsMain(VsInput input) {
     PsInput output;
     float2 normalized = (input.position / uViewportSize) * 2.0 - 1.0;
+#if defined(HOLO_TARGET_VULKAN)
+    output.position = float4(normalized.x, normalized.y, 0.0, 1.0);
+#else
     output.position = float4(normalized.x, -normalized.y, 0.0, 1.0);
+#endif
     output.uv = input.uv;
     output.primaryColor = input.primaryColor;
     output.secondaryColor = input.secondaryColor;

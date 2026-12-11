@@ -1,5 +1,7 @@
 #include "Core/Holo.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -17,15 +19,21 @@
 #include <vulkan/vulkan_win32.h>
 #elif defined(__linux__)
 #include <X11/Xlib.h>
+#include <X11/keysym.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_xlib.h>
 #endif
 
 namespace {
+constexpr float kDefaultDeltaTime = 1.0f / 60.0f;
+constexpr float kMinDeltaTime = 0.0001f;
+constexpr float kMaxDeltaTime = 0.1f;
+constexpr int kSmokeTestFrameCount = 2;
 
 struct MinimalVulkanState {
     int width = 760;
     int height = 520;
+    bool isMinimized = false;
     float mouseX = 0.0f;
     float mouseY = 0.0f;
     bool mouseDown = false;
@@ -34,13 +42,21 @@ struct MinimalVulkanState {
     int saveCount = 0;
 };
 
-void buildMinimalUI(holo::Context& ui, MinimalVulkanState& state) {
+struct VulkanSwapchainState {
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    std::vector<VkImageView> imageViews;
+    std::vector<VkFramebuffer> framebuffers;
+};
+
+void buildMinimalUI(holo::Context& ui, MinimalVulkanState& state, float deltaTime) {
     ui.beginFrame(
         static_cast<float>(state.width),
         static_cast<float>(state.height),
         state.mouseX,
         state.mouseY,
-        state.mouseDown);
+        state.mouseDown,
+        deltaTime);
 
     const auto panelStyle = holo::style()
         .width(340)
@@ -72,6 +88,141 @@ void buildMinimalUI(holo::Context& ui, MinimalVulkanState& state) {
     ui.endFrame();
 }
 
+VkSurfaceFormatKHR chooseSurfaceFormat(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface) {
+    uint32_t formatCount = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr);
+    if (formatCount == 0) {
+        return {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    }
+    std::vector<VkSurfaceFormatKHR> formats(formatCount);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, formats.data());
+    if (formats[0].format == VK_FORMAT_UNDEFINED) {
+        return {VK_FORMAT_B8G8R8A8_UNORM, formats[0].colorSpace};
+    }
+    for (const VkSurfaceFormatKHR& candidate : formats) {
+        if (candidate.format == VK_FORMAT_B8G8R8A8_UNORM || candidate.format == VK_FORMAT_R8G8B8A8_UNORM) {
+            return candidate;
+        }
+    }
+    return formats[0];
+}
+
+void destroySwapchainResources(VkDevice device, VulkanSwapchainState& swapState) {
+    for (VkFramebuffer framebuffer : swapState.framebuffers) {
+        if (framebuffer != VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(device, framebuffer, nullptr);
+        }
+    }
+    swapState.framebuffers.clear();
+    for (VkImageView view : swapState.imageViews) {
+        if (view != VK_NULL_HANDLE) {
+            vkDestroyImageView(device, view, nullptr);
+        }
+    }
+    swapState.imageViews.clear();
+    if (swapState.swapchain != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(device, swapState.swapchain, nullptr);
+        swapState.swapchain = VK_NULL_HANDLE;
+    }
+}
+
+bool recreateSwapchainResources(
+    VkPhysicalDevice physicalDevice,
+    VkDevice device,
+    VkSurfaceKHR surface,
+    VkSurfaceFormatKHR surfaceFormat,
+    VkRenderPass renderPass,
+    MinimalVulkanState& state,
+    VulkanSwapchainState& swapState) {
+    vkDeviceWaitIdle(device);
+
+    VkSurfaceCapabilitiesKHR capabilities{};
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &capabilities) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkExtent2D extent = capabilities.currentExtent;
+    if (extent.width == UINT32_MAX || extent.width == 0 || extent.height == 0) {
+        extent.width = static_cast<uint32_t>(std::max(1, state.width));
+        extent.height = static_cast<uint32_t>(std::max(1, state.height));
+    }
+    extent.width = std::clamp(extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
+    extent.height = std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
+    if (extent.width == 0 || extent.height == 0) {
+        return false;
+    }
+
+    uint32_t minImageCount = std::max(capabilities.minImageCount, 2u);
+    if (capabilities.maxImageCount > 0 && minImageCount > capabilities.maxImageCount) {
+        minImageCount = capabilities.maxImageCount;
+    }
+
+    destroySwapchainResources(device, swapState);
+
+    VkSwapchainCreateInfoKHR swapchainInfo{};
+    swapchainInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    swapchainInfo.surface = surface;
+    swapchainInfo.minImageCount = minImageCount;
+    swapchainInfo.imageFormat = surfaceFormat.format;
+    swapchainInfo.imageColorSpace = surfaceFormat.colorSpace;
+    swapchainInfo.imageExtent = extent;
+    swapchainInfo.imageArrayLayers = 1;
+    swapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swapchainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    swapchainInfo.preTransform = capabilities.currentTransform;
+    swapchainInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    swapchainInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    swapchainInfo.clipped = VK_TRUE;
+
+    if (vkCreateSwapchainKHR(device, &swapchainInfo, nullptr, &swapState.swapchain) != VK_SUCCESS) {
+        return false;
+    }
+
+    uint32_t imageCount = 0;
+    vkGetSwapchainImagesKHR(device, swapState.swapchain, &imageCount, nullptr);
+    if (imageCount == 0) {
+        destroySwapchainResources(device, swapState);
+        return false;
+    }
+    std::vector<VkImage> images(imageCount);
+    vkGetSwapchainImagesKHR(device, swapState.swapchain, &imageCount, images.data());
+
+    swapState.extent = extent;
+    swapState.imageViews.resize(imageCount, VK_NULL_HANDLE);
+    swapState.framebuffers.resize(imageCount, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < imageCount; i++) {
+        VkImageViewCreateInfo viewInfo{};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = images[i];
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = surfaceFormat.format;
+        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.layerCount = 1;
+        if (vkCreateImageView(device, &viewInfo, nullptr, &swapState.imageViews[i]) != VK_SUCCESS) {
+            destroySwapchainResources(device, swapState);
+            return false;
+        }
+
+        VkFramebufferCreateInfo fbInfo{};
+        fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbInfo.renderPass = renderPass;
+        fbInfo.attachmentCount = 1;
+        fbInfo.pAttachments = &swapState.imageViews[i];
+        fbInfo.width = extent.width;
+        fbInfo.height = extent.height;
+        fbInfo.layers = 1;
+        if (vkCreateFramebuffer(device, &fbInfo, nullptr, &swapState.framebuffers[i]) != VK_SUCCESS) {
+            destroySwapchainResources(device, swapState);
+            return false;
+        }
+    }
+
+    state.width = static_cast<int>(extent.width);
+    state.height = static_cast<int>(extent.height);
+    return true;
+}
+
 int runVulkanLoop(
     VkInstance instance,
     VkSurfaceKHR surface,
@@ -86,229 +237,265 @@ int runVulkanLoop(
     }
     std::vector<VkPhysicalDevice> gpus(gpuCount);
     vkEnumeratePhysicalDevices(instance, &gpuCount, gpus.data());
-    VkPhysicalDevice phys = gpus[0];
+    VkPhysicalDevice physicalDevice = gpus[0];
 
-    uint32_t qCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(phys, &qCount, nullptr);
-    std::vector<VkQueueFamilyProperties> qProps(qCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(phys, &qCount, qProps.data());
+    uint32_t queueFamilyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> queueProperties(queueFamilyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice, &queueFamilyCount, queueProperties.data());
 
-    uint32_t qFamily = UINT32_MAX;
-    for (uint32_t i = 0; i < qCount; i++) {
-        VkBool32 sup = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(phys, i, surface, &sup);
-        if ((qProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0u && sup == VK_TRUE) {
-            qFamily = i;
+    uint32_t queueFamily = UINT32_MAX;
+    for (uint32_t i = 0; i < queueFamilyCount; i++) {
+        VkBool32 hasSurfaceSupport = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, i, surface, &hasSurfaceSupport);
+        if ((queueProperties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0u && hasSurfaceSupport == VK_TRUE) {
+            queueFamily = i;
             break;
         }
     }
-    if (qFamily == UINT32_MAX) {
+    if (queueFamily == UINT32_MAX) {
         return 1;
     }
 
-    const float prio = 1.0f;
-    VkDeviceQueueCreateInfo qci{};
-    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    qci.queueFamilyIndex = qFamily;
-    qci.queueCount = 1;
-    qci.pQueuePriorities = &prio;
+    const float queuePriority = 1.0f;
+    VkDeviceQueueCreateInfo queueCreateInfo{};
+    queueCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    queueCreateInfo.queueFamilyIndex = queueFamily;
+    queueCreateInfo.queueCount = 1;
+    queueCreateInfo.pQueuePriorities = &queuePriority;
 
-    const char* exts[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-    VkDeviceCreateInfo dci{};
-    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dci.queueCreateInfoCount = 1;
-    dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = 1;
-    dci.ppEnabledExtensionNames = exts;
+    const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    VkDeviceCreateInfo deviceCreateInfo{};
+    deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    deviceCreateInfo.queueCreateInfoCount = 1;
+    deviceCreateInfo.pQueueCreateInfos = &queueCreateInfo;
+    deviceCreateInfo.enabledExtensionCount = 1;
+    deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions;
 
     VkDevice device = VK_NULL_HANDLE;
-    if (vkCreateDevice(phys, &dci, nullptr, &device) != VK_SUCCESS) {
+    if (vkCreateDevice(physicalDevice, &deviceCreateInfo, nullptr, &device) != VK_SUCCESS) {
         return 1;
     }
     VkQueue queue = VK_NULL_HANDLE;
-    vkGetDeviceQueue(device, qFamily, 0, &queue);
+    vkGetDeviceQueue(device, queueFamily, 0, &queue);
 
-    VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &caps);
-    uint32_t fmtCount = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmtCount, nullptr);
-    std::vector<VkSurfaceFormatKHR> fmts(fmtCount);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmtCount, fmts.data());
-    const VkSurfaceFormatKHR fmt = fmts[0];
+    const VkSurfaceFormatKHR surfaceFormat = chooseSurfaceFormat(physicalDevice, surface);
 
-    VkExtent2D extent = caps.currentExtent;
-    if (extent.width == UINT32_MAX || extent.width == 0) {
-        extent = {static_cast<uint32_t>(state.width), static_cast<uint32_t>(state.height)};
-    }
-    state.width = static_cast<int>(extent.width);
-    state.height = static_cast<int>(extent.height);
+    VkAttachmentDescription colorAttachment{};
+    colorAttachment.format = surfaceFormat.format;
+    colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
-    VkSwapchainCreateInfoKHR sci{};
-    sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    sci.surface = surface;
-    sci.minImageCount = caps.minImageCount > 1 ? caps.minImageCount : 2;
-    sci.imageFormat = fmt.format;
-    sci.imageColorSpace = fmt.colorSpace;
-    sci.imageExtent = extent;
-    sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform = caps.currentTransform;
-    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-    sci.clipped = VK_TRUE;
+    VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorRef;
 
-    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-    if (vkCreateSwapchainKHR(device, &sci, nullptr, &swapchain) != VK_SUCCESS) {
+    VkRenderPassCreateInfo renderPassInfo{};
+    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    renderPassInfo.attachmentCount = 1;
+    renderPassInfo.pAttachments = &colorAttachment;
+    renderPassInfo.subpassCount = 1;
+    renderPassInfo.pSubpasses = &subpass;
+    VkRenderPass renderPass = VK_NULL_HANDLE;
+    if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass) != VK_SUCCESS) {
         vkDestroyDevice(device, nullptr);
         return 1;
     }
 
-    VkAttachmentDescription att{};
-    att.format = fmt.format;
-    att.samples = VK_SAMPLE_COUNT_1_BIT;
-    att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-
-    VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sub{};
-    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount = 1;
-    sub.pColorAttachments = &ref;
-
-    VkRenderPassCreateInfo rpi{};
-    rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rpi.attachmentCount = 1;
-    rpi.pAttachments = &att;
-    rpi.subpassCount = 1;
-    rpi.pSubpasses = &sub;
-    VkRenderPass renderPass = VK_NULL_HANDLE;
-    vkCreateRenderPass(device, &rpi, nullptr, &renderPass);
-
-    uint32_t imgCount = 0;
-    vkGetSwapchainImagesKHR(device, swapchain, &imgCount, nullptr);
-    std::vector<VkImage> imgs(imgCount);
-    vkGetSwapchainImagesKHR(device, swapchain, &imgCount, imgs.data());
-
-    std::vector<VkImageView> views(imgCount);
-    std::vector<VkFramebuffer> fbs(imgCount);
-    for (uint32_t i = 0; i < imgCount; i++) {
-        VkImageViewCreateInfo vi{};
-        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        vi.image = imgs[i];
-        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = fmt.format;
-        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        vi.subresourceRange.levelCount = 1;
-        vi.subresourceRange.layerCount = 1;
-        vkCreateImageView(device, &vi, nullptr, &views[i]);
-
-        VkFramebufferCreateInfo fbi{};
-        fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-        fbi.renderPass = renderPass;
-        fbi.attachmentCount = 1;
-        fbi.pAttachments = &views[i];
-        fbi.width = extent.width;
-        fbi.height = extent.height;
-        fbi.layers = 1;
-        vkCreateFramebuffer(device, &fbi, nullptr, &fbs[i]);
+    VulkanSwapchainState swapState;
+    if (!recreateSwapchainResources(
+            physicalDevice,
+            device,
+            surface,
+            surfaceFormat,
+            renderPass,
+            state,
+            swapState)) {
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
     }
 
-    VkCommandPoolCreateInfo cpi{};
-    cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    cpi.queueFamilyIndex = qFamily;
-    VkCommandPool cmdPool = VK_NULL_HANDLE;
-    vkCreateCommandPool(device, &cpi, nullptr, &cmdPool);
+    VkCommandPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    poolInfo.queueFamilyIndex = queueFamily;
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    if (vkCreateCommandPool(device, &poolInfo, nullptr, &commandPool) != VK_SUCCESS) {
+        destroySwapchainResources(device, swapState);
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
+    }
 
-    VkCommandBufferAllocateInfo cba{};
-    cba.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cba.commandPool = cmdPool;
-    cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cba.commandBufferCount = 1;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(device, &cba, &cmd);
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool = commandPool;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = 1;
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer) != VK_SUCCESS) {
+        vkDestroyCommandPool(device, commandPool, nullptr);
+        destroySwapchainResources(device, swapState);
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
+    }
 
-    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
-    VkSemaphore acquireSem = VK_NULL_HANDLE;
-    VkSemaphore renderSem = VK_NULL_HANDLE;
-    vkCreateSemaphore(device, &si, nullptr, &acquireSem);
-    vkCreateSemaphore(device, &si, nullptr, &renderSem);
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+    VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
+    VkSemaphore renderSemaphore = VK_NULL_HANDLE;
+    if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &acquireSemaphore) != VK_SUCCESS ||
+        vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderSemaphore) != VK_SUCCESS) {
+        if (acquireSemaphore != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, acquireSemaphore, nullptr);
+        }
+        if (renderSemaphore != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, renderSemaphore, nullptr);
+        }
+        vkDestroyCommandPool(device, commandPool, nullptr);
+        destroySwapchainResources(device, swapState);
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
+    }
 
-    int code = 0;
+    int exitCode = 0;
     {
         holo::Context ui;
-        holo::VulkanBackend backend(ui, phys, device, queue, qFamily, renderPass);
+        holo::VulkanBackend backend(ui, physicalDevice, device, queue, queueFamily, renderPass);
         if (!backend.isValid()) {
-            code = 1;
+            exitCode = 1;
         } else {
-            int frames = 0;
+            int renderedFrames = 0;
+            auto previousTime = std::chrono::steady_clock::now();
             while (pumpEvents(state, platformData)) {
-                uint32_t imgIdx = 0;
-                if (vkAcquireNextImageKHR(
-                        device,
-                        swapchain,
-                        UINT64_MAX,
-                        acquireSem,
-                        VK_NULL_HANDLE,
-                        &imgIdx) != VK_SUCCESS) {
+                if (state.isMinimized || state.width <= 0 || state.height <= 0) {
+                    continue;
+                }
+                if (static_cast<uint32_t>(state.width) != swapState.extent.width ||
+                    static_cast<uint32_t>(state.height) != swapState.extent.height) {
+                    if (!recreateSwapchainResources(
+                            physicalDevice,
+                            device,
+                            surface,
+                            surfaceFormat,
+                            renderPass,
+                            state,
+                            swapState)) {
+                        exitCode = 1;
+                        break;
+                    }
+                }
+
+                uint32_t imageIndex = 0;
+                const VkResult acquireResult = vkAcquireNextImageKHR(
+                    device,
+                    swapState.swapchain,
+                    UINT64_MAX,
+                    acquireSemaphore,
+                    VK_NULL_HANDLE,
+                    &imageIndex);
+                if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR) {
+                    if (!recreateSwapchainResources(
+                            physicalDevice,
+                            device,
+                            surface,
+                            surfaceFormat,
+                            renderPass,
+                            state,
+                            swapState)) {
+                        exitCode = 1;
+                        break;
+                    }
+                    continue;
+                }
+                if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR) {
+                    exitCode = 1;
                     break;
                 }
 
-                buildMinimalUI(ui, state);
+                const auto currentTime = std::chrono::steady_clock::now();
+                float deltaTime = kDefaultDeltaTime;
+                if (!smokeTest && renderedFrames > 0) {
+                    const float rawSeconds = std::chrono::duration<float>(currentTime - previousTime).count();
+                    deltaTime = std::clamp(rawSeconds, kMinDeltaTime, kMaxDeltaTime);
+                }
+                previousTime = currentTime;
 
-                vkResetCommandBuffer(cmd, 0);
-                VkCommandBufferBeginInfo bi{};
-                bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-                bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                vkBeginCommandBuffer(cmd, &bi);
+                buildMinimalUI(ui, state, deltaTime);
 
-                backend.prepareFrame(cmd);
+                vkResetCommandBuffer(commandBuffer, 0);
+                VkCommandBufferBeginInfo beginInfo{};
+                beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+                beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                vkBeginCommandBuffer(commandBuffer, &beginInfo);
 
-                VkClearValue clearVal{};
-                clearVal.color = {{0.09f, 0.09f, 0.13f, 1.0f}};
+                backend.prepareFrame(commandBuffer);
 
-                VkRenderPassBeginInfo rpb{};
-                rpb.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-                rpb.renderPass = renderPass;
-                rpb.framebuffer = fbs[imgIdx];
-                rpb.renderArea.extent = extent;
-                rpb.clearValueCount = 1;
-                rpb.pClearValues = &clearVal;
+                VkClearValue clearValue{};
+                clearValue.color = {{0.09f, 0.09f, 0.13f, 1.0f}};
 
-                vkCmdBeginRenderPass(cmd, &rpb, VK_SUBPASS_CONTENTS_INLINE);
-                backend.render(cmd);
-                vkCmdEndRenderPass(cmd);
-                vkEndCommandBuffer(cmd);
+                VkRenderPassBeginInfo passBeginInfo{};
+                passBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                passBeginInfo.renderPass = renderPass;
+                passBeginInfo.framebuffer = swapState.framebuffers[imageIndex];
+                passBeginInfo.renderArea.extent = swapState.extent;
+                passBeginInfo.clearValueCount = 1;
+                passBeginInfo.pClearValues = &clearValue;
+
+                vkCmdBeginRenderPass(commandBuffer, &passBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+                backend.render(commandBuffer);
+                vkCmdEndRenderPass(commandBuffer);
+                vkEndCommandBuffer(commandBuffer);
 
                 const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-                VkSubmitInfo subInfo{};
-                subInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                subInfo.waitSemaphoreCount = 1;
-                subInfo.pWaitSemaphores = &acquireSem;
-                subInfo.pWaitDstStageMask = &waitStage;
-                subInfo.commandBufferCount = 1;
-                subInfo.pCommandBuffers = &cmd;
-                subInfo.signalSemaphoreCount = 1;
-                subInfo.pSignalSemaphores = &renderSem;
-                vkQueueSubmit(queue, 1, &subInfo, VK_NULL_HANDLE);
+                VkSubmitInfo submitInfo{};
+                submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                submitInfo.waitSemaphoreCount = 1;
+                submitInfo.pWaitSemaphores = &acquireSemaphore;
+                submitInfo.pWaitDstStageMask = &waitStage;
+                submitInfo.commandBufferCount = 1;
+                submitInfo.pCommandBuffers = &commandBuffer;
+                submitInfo.signalSemaphoreCount = 1;
+                submitInfo.pSignalSemaphores = &renderSemaphore;
+                vkQueueSubmit(queue, 1, &submitInfo, VK_NULL_HANDLE);
 
-                VkPresentInfoKHR pres{};
-                pres.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-                pres.waitSemaphoreCount = 1;
-                pres.pWaitSemaphores = &renderSem;
-                pres.swapchainCount = 1;
-                pres.pSwapchains = &swapchain;
-                pres.pImageIndices = &imgIdx;
-                vkQueuePresentKHR(queue, &pres);
+                VkPresentInfoKHR presentInfo{};
+                presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+                presentInfo.waitSemaphoreCount = 1;
+                presentInfo.pWaitSemaphores = &renderSemaphore;
+                presentInfo.swapchainCount = 1;
+                presentInfo.pSwapchains = &swapState.swapchain;
+                presentInfo.pImageIndices = &imageIndex;
+                const VkResult presentResult = vkQueuePresentKHR(queue, &presentInfo);
                 vkQueueWaitIdle(queue);
+                if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
+                    if (!recreateSwapchainResources(
+                            physicalDevice,
+                            device,
+                            surface,
+                            surfaceFormat,
+                            renderPass,
+                            state,
+                            swapState)) {
+                        exitCode = 1;
+                        break;
+                    }
+                } else if (presentResult != VK_SUCCESS) {
+                    exitCode = 1;
+                    break;
+                }
 
-                frames += 1;
-                if (smokeTest && frames >= 2) {
+                renderedFrames += 1;
+                if (smokeTest && renderedFrames >= kSmokeTestFrameCount) {
                     break;
                 }
             }
@@ -316,17 +503,13 @@ int runVulkanLoop(
     }
 
     vkDeviceWaitIdle(device);
-    vkDestroySemaphore(device, renderSem, nullptr);
-    vkDestroySemaphore(device, acquireSem, nullptr);
-    vkDestroyCommandPool(device, cmdPool, nullptr);
-    for (uint32_t i = 0; i < imgCount; i++) {
-        vkDestroyFramebuffer(device, fbs[i], nullptr);
-        vkDestroyImageView(device, views[i], nullptr);
-    }
+    vkDestroySemaphore(device, renderSemaphore, nullptr);
+    vkDestroySemaphore(device, acquireSemaphore, nullptr);
+    vkDestroyCommandPool(device, commandPool, nullptr);
+    destroySwapchainResources(device, swapState);
     vkDestroyRenderPass(device, renderPass, nullptr);
-    vkDestroySwapchainKHR(device, swapchain, nullptr);
     vkDestroyDevice(device, nullptr);
-    return code;
+    return exitCode;
 }
 
 #if defined(_WIN32)
@@ -334,12 +517,19 @@ int runVulkanLoop(
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* state = reinterpret_cast<MinimalVulkanState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
-        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        const auto* createStruct = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(createStruct->lpCreateParams));
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     if (state != nullptr) {
         switch (msg) {
+        case WM_SIZE:
+            state->isMinimized = (wParam == SIZE_MINIMIZED || LOWORD(lParam) == 0 || HIWORD(lParam) == 0);
+            if (!state->isMinimized) {
+                state->width = LOWORD(lParam);
+                state->height = HIWORD(lParam);
+            }
+            return 0;
         case WM_MOUSEMOVE:
             state->mouseX = static_cast<float>(GET_X_LPARAM(lParam));
             state->mouseY = static_cast<float>(GET_Y_LPARAM(lParam));
@@ -352,13 +542,19 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             state->mouseDown = false;
             ReleaseCapture();
             return 0;
+        case WM_CAPTURECHANGED:
+            state->mouseDown = false;
+            return 0;
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
                 state->running = false;
-                PostQuitMessage(0);
+                DestroyWindow(hwnd);
             }
             return 0;
         case WM_CLOSE:
+            state->running = false;
+            DestroyWindow(hwnd);
+            return 0;
         case WM_DESTROY:
             state->running = false;
             PostQuitMessage(0);
@@ -371,82 +567,88 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 bool pumpWin32(MinimalVulkanState& state, void*) {
-    MSG m{};
-    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-        if (m.message == WM_QUIT) {
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        if (message.message == WM_QUIT) {
             state.running = false;
         }
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    if (state.running && state.isMinimized) {
+        Sleep(10);
     }
     return state.running;
 }
 
 int runMinimalVulkan(bool smokeTest) {
     MinimalVulkanState state;
-    HINSTANCE inst = GetModuleHandleW(nullptr);
+    HINSTANCE instance = GetModuleHandleW(nullptr);
 
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = wndProc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"HoloVulkanMinimalWin";
-    RegisterClassExW(&wc);
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.style = CS_HREDRAW | CS_VREDRAW;
+    windowClass.lpfnWndProc = wndProc;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    windowClass.lpszClassName = L"HoloVulkanMinimalWin";
+    RegisterClassExW(&windowClass);
 
-    RECT r{0, 0, state.width, state.height};
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    RECT windowRect{0, 0, state.width, state.height};
+    AdjustWindowRect(&windowRect, WS_OVERLAPPEDWINDOW, FALSE);
 
     HWND hwnd = CreateWindowExW(
         0,
-        wc.lpszClassName,
+        windowClass.lpszClassName,
         L"HoloUI - Vulkan Minimal",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        r.right - r.left,
-        r.bottom - r.top,
+        windowRect.right - windowRect.left,
+        windowRect.bottom - windowRect.top,
         nullptr,
         nullptr,
-        inst,
+        instance,
         &state);
     if (hwnd == nullptr) {
+        UnregisterClassW(windowClass.lpszClassName, instance);
         return 1;
     }
     ShowWindow(hwnd, smokeTest ? SW_HIDE : SW_SHOW);
 
-    const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
-    VkApplicationInfo app{};
-    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app.pApplicationName = "HoloExampleVulkan";
-    app.applicationVersion = 1;
-    app.apiVersion = VK_API_VERSION_1_1;
+    const char* instanceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "HoloExampleVulkan";
+    appInfo.applicationVersion = 1;
+    appInfo.apiVersion = VK_API_VERSION_1_1;
 
-    VkInstanceCreateInfo ci{};
-    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    ci.pApplicationInfo = &app;
-    ci.enabledExtensionCount = 2;
-    ci.ppEnabledExtensionNames = exts;
+    VkInstanceCreateInfo instanceCreateInfo{};
+    instanceCreateInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instanceCreateInfo.pApplicationInfo = &appInfo;
+    instanceCreateInfo.enabledExtensionCount = 2;
+    instanceCreateInfo.ppEnabledExtensionNames = instanceExtensions;
 
-    int code = 1;
-    VkInstance vkInst = VK_NULL_HANDLE;
-    if (vkCreateInstance(&ci, nullptr, &vkInst) == VK_SUCCESS) {
-        VkWin32SurfaceCreateInfoKHR si{};
-        si.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-        si.hinstance = inst;
-        si.hwnd = hwnd;
-        VkSurfaceKHR surf = VK_NULL_HANDLE;
-        if (vkCreateWin32SurfaceKHR(vkInst, &si, nullptr, &surf) == VK_SUCCESS) {
-            code = runVulkanLoop(vkInst, surf, state, smokeTest, &pumpWin32, nullptr);
-            vkDestroySurfaceKHR(vkInst, surf, nullptr);
+    int exitCode = 1;
+    VkInstance vkInstance = VK_NULL_HANDLE;
+    if (vkCreateInstance(&instanceCreateInfo, nullptr, &vkInstance) == VK_SUCCESS) {
+        VkWin32SurfaceCreateInfoKHR surfaceInfo{};
+        surfaceInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+        surfaceInfo.hinstance = instance;
+        surfaceInfo.hwnd = hwnd;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        if (vkCreateWin32SurfaceKHR(vkInstance, &surfaceInfo, nullptr, &surface) == VK_SUCCESS) {
+            exitCode = runVulkanLoop(vkInstance, surface, state, smokeTest, &pumpWin32, nullptr);
+            vkDestroySurfaceKHR(vkInstance, surface, nullptr);
         }
-        vkDestroyInstance(vkInst, nullptr);
+        vkDestroyInstance(vkInstance, nullptr);
     }
 
-    DestroyWindow(hwnd);
-    UnregisterClassW(wc.lpszClassName, inst);
-    return code;
+    if (IsWindow(hwnd)) {
+        DestroyWindow(hwnd);
+    }
+    UnregisterClassW(windowClass.lpszClassName, instance);
+    return exitCode;
 }
 
 #elif defined(__linux__)
@@ -459,16 +661,24 @@ struct X11Env {
 bool pumpX11(MinimalVulkanState& state, void* raw) {
     auto* env = static_cast<X11Env*>(raw);
     while (XPending(env->display) > 0) {
-        XEvent ev{};
-        XNextEvent(env->display, &ev);
-        if (ev.type == MotionNotify) {
-            state.mouseX = static_cast<float>(ev.xmotion.x);
-            state.mouseY = static_cast<float>(ev.xmotion.y);
-        } else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
+        XEvent event{};
+        XNextEvent(env->display, &event);
+        if (event.type == ConfigureNotify) {
+            state.isMinimized = (event.xconfigure.width <= 0 || event.xconfigure.height <= 0);
+            if (!state.isMinimized) {
+                state.width = event.xconfigure.width;
+                state.height = event.xconfigure.height;
+            }
+        } else if (event.type == MotionNotify) {
+            state.mouseX = static_cast<float>(event.xmotion.x);
+            state.mouseY = static_cast<float>(event.xmotion.y);
+        } else if (event.type == ButtonPress && event.xbutton.button == Button1) {
             state.mouseDown = true;
-        } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
+        } else if (event.type == ButtonRelease && event.xbutton.button == Button1) {
             state.mouseDown = false;
-        } else if (ev.type == ClientMessage && static_cast<Atom>(ev.xclient.data.l[0]) == env->wmDelete) {
+        } else if (event.type == KeyPress && XLookupKeysym(&event.xkey, 0) == XK_Escape) {
+            state.running = false;
+        } else if (event.type == ClientMessage && static_cast<Atom>(event.xclient.data.l[0]) == env->wmDelete) {
             state.running = false;
         }
     }
@@ -476,15 +686,15 @@ bool pumpX11(MinimalVulkanState& state, void* raw) {
 }
 
 int runMinimalVulkan(bool smokeTest) {
-    Display* dpy = XOpenDisplay(nullptr);
-    if (dpy == nullptr) {
+    Display* display = XOpenDisplay(nullptr);
+    if (display == nullptr) {
         return 1;
     }
 
     MinimalVulkanState state;
-    Window win = XCreateSimpleWindow(
-        dpy,
-        DefaultRootWindow(dpy),
+    Window window = XCreateSimpleWindow(
+        display,
+        DefaultRootWindow(display),
         0,
         0,
         static_cast<unsigned int>(state.width),
@@ -493,52 +703,51 @@ int runMinimalVulkan(bool smokeTest) {
         0,
         0);
     XSelectInput(
-        dpy,
-        win,
+        display,
+        window,
         ExposureMask | KeyPressMask | ButtonPressMask |
             ButtonReleaseMask | PointerMotionMask | StructureNotifyMask);
-    Atom wmDel = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
-    XSetWMProtocols(dpy, win, &wmDel, 1);
+    Atom wmDelete = XInternAtom(display, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(display, window, &wmDelete, 1);
     if (!smokeTest) {
-        XMapWindow(dpy, win);
+        XMapWindow(display, window);
     }
 
-    const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
-    VkApplicationInfo app{};
-    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app.pApplicationName = "HoloExampleVulkan";
-    app.applicationVersion = 1;
-    app.apiVersion = VK_API_VERSION_1_1;
+    const char* instanceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "HoloExampleVulkan";
+    appInfo.applicationVersion = 1;
+    appInfo.apiVersion = VK_API_VERSION_1_1;
 
-    VkInstanceCreateInfo ci{};
-    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    ci.pApplicationInfo = &app;
-    ci.enabledExtensionCount = 2;
-    ci.ppEnabledExtensionNames = exts;
+    VkInstanceCreateInfo instanceCreateInfo{};
+    instanceCreateInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instanceCreateInfo.pApplicationInfo = &appInfo;
+    instanceCreateInfo.enabledExtensionCount = 2;
+    instanceCreateInfo.ppEnabledExtensionNames = instanceExtensions;
 
-    int code = 1;
-    VkInstance vkInst = VK_NULL_HANDLE;
-    if (vkCreateInstance(&ci, nullptr, &vkInst) == VK_SUCCESS) {
-        VkXlibSurfaceCreateInfoKHR si{};
-        si.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
-        si.dpy = dpy;
-        si.window = win;
-        VkSurfaceKHR surf = VK_NULL_HANDLE;
-        if (vkCreateXlibSurfaceKHR(vkInst, &si, nullptr, &surf) == VK_SUCCESS) {
-            X11Env env{dpy, wmDel};
-            code = runVulkanLoop(vkInst, surf, state, smokeTest, &pumpX11, &env);
-            vkDestroySurfaceKHR(vkInst, surf, nullptr);
+    int exitCode = 1;
+    VkInstance vkInstance = VK_NULL_HANDLE;
+    if (vkCreateInstance(&instanceCreateInfo, nullptr, &vkInstance) == VK_SUCCESS) {
+        VkXlibSurfaceCreateInfoKHR surfaceInfo{};
+        surfaceInfo.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+        surfaceInfo.dpy = display;
+        surfaceInfo.window = window;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        if (vkCreateXlibSurfaceKHR(vkInstance, &surfaceInfo, nullptr, &surface) == VK_SUCCESS) {
+            X11Env env{display, wmDelete};
+            exitCode = runVulkanLoop(vkInstance, surface, state, smokeTest, &pumpX11, &env);
+            vkDestroySurfaceKHR(vkInstance, surface, nullptr);
         }
-        vkDestroyInstance(vkInst, nullptr);
+        vkDestroyInstance(vkInstance, nullptr);
     }
 
-    XDestroyWindow(dpy, win);
-    XCloseDisplay(dpy);
-    return code;
+    XDestroyWindow(display, window);
+    XCloseDisplay(display);
+    return exitCode;
 }
 
 #endif
-
 }
 
 int main(int argc, char** argv) {

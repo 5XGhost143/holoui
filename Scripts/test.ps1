@@ -32,10 +32,13 @@ function Resolve-ToolPath {
     throw "Required tool not found: $CommandName"
 }
 
+$vsBase64 = "C:\Program Files\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake"
+$vsBase86 = "C:\Program Files (x86)\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake"
+
 $ctestExe = Resolve-ToolPath "ctest" @(
     "C:\Program Files\CMake\bin\ctest.exe",
-    "C:\Program Files\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe",
-    "C:\Program Files (x86)\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe"
+    "$vsBase64\CMake\bin\ctest.exe",
+    "$vsBase86\CMake\bin\ctest.exe"
 )
 
 & $ctestExe --test-dir $buildDir --output-on-failure

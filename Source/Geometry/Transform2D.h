@@ -6,7 +6,6 @@
 #include <cmath>
 
 namespace holo {
-
 struct Transform2D {
     float m00 = 1.0f;
     float m01 = 0.0f;
@@ -83,5 +82,4 @@ struct Transform2D {
         return Rect(minX, minY, maxX - minX, maxY - minY);
     }
 };
-
 }

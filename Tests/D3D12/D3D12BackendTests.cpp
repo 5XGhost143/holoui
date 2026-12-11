@@ -7,11 +7,10 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace {
-
 using Microsoft::WRL::ComPtr;
-
 }
 
 HOLO_TEST(D3D12Render_WhenShapesTextAndOpacityGroupDrawn_MatchesExpectedPixels) {
@@ -154,6 +153,26 @@ HOLO_TEST(D3D12Render_WhenShapesTextAndOpacityGroupDrawn_MatchesExpectedPixels) 
     holo::end();
     holo::end();
 
+    std::vector<uint8_t> backdropPixels(static_cast<size_t>(kWidth * kHeight * 4), 0u);
+    for (int y = 0; y < kHeight; y++) {
+        for (int x = 0; x < kWidth; x++) {
+            const size_t idx = static_cast<size_t>((y * kWidth + x) * 4);
+            if (x < 60) {
+                backdropPixels[idx + 0] = 255u;
+            } else {
+                backdropPixels[idx + 2] = 255u;
+            }
+            backdropPixels[idx + 3] = 255u;
+        }
+    }
+    const holo::TextureId backdropTex = backend.createTextureRgba8(kWidth, kHeight, backdropPixels.data());
+    HOLO_EXPECT(backdropTex != holo::kNoTexture);
+    backend.setBackdropTexture(backdropTex);
+
+    holo::box(
+        holo::style().position(holo::Absolute).left(30).top(132).width(60).height(20).backdropBlur(10.0f));
+    holo::end();
+
     ui.endFrame();
 
     const FLOAT clearBlack[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -195,9 +214,12 @@ HOLO_TEST(D3D12Render_WhenShapesTextAndOpacityGroupDrawn_MatchesExpectedPixels) 
     queue->Signal(fence.Get(), 1);
     if (fence->GetCompletedValue() < 1) {
         HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        fence->SetEventOnCompletion(1, ev);
-        WaitForSingleObject(ev, INFINITE);
-        CloseHandle(ev);
+        HOLO_EXPECT(ev != nullptr);
+        if (ev != nullptr) {
+            fence->SetEventOnCompletion(1, ev);
+            WaitForSingleObject(ev, INFINITE);
+            CloseHandle(ev);
+        }
     }
 
     void* mapped = nullptr;
@@ -234,7 +256,11 @@ HOLO_TEST(D3D12Render_WhenShapesTextAndOpacityGroupDrawn_MatchesExpectedPixels) 
     const auto groupOverlap = readPx(155, 105);
     HOLO_EXPECT(groupOverlap[0] >= 120 && groupOverlap[0] <= 136);
 
+    const auto blurredSeam = readPx(58, 142);
+    HOLO_EXPECT(blurredSeam[0] > 35 && blurredSeam[2] > 35);
+
     readbackBuf->Unmap(0, nullptr);
+    backend.destroyTexture(backdropTex);
 }
 
 #endif

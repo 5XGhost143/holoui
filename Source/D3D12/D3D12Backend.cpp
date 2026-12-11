@@ -11,10 +11,11 @@
 #include <cstring>
 
 namespace holo {
-
 namespace {
-
 using Microsoft::WRL::ComPtr;
+
+constexpr float kMinBlurRadius = 0.01f;
+constexpr float kBlurHaloFactor = 2.0f;
 
 struct EffectVertex {
     Vec2 position;
@@ -71,7 +72,6 @@ void writeQuadVerts(
     dst[4] = EffectVertex{Vec2(x1, y1), Vec2(uvMax.x, uvMax.y)};
     dst[5] = EffectVertex{Vec2(x0, y1), Vec2(uvMin.x, uvMax.y)};
 }
-
 }
 
 D3D12Backend::D3D12Backend(
@@ -106,9 +106,13 @@ TextureId D3D12Backend::createTextureRgba8(int width, int height, const uint8_t*
 
     GpuTexture tex;
     tex.srvIndex = allocateSrvSlot();
+    if (tex.srvIndex == kInvalidDescriptorSlot) {
+        return kNoTexture;
+    }
+
     UploadBuffer staging;
     if (!recordTextureUpload(_immCmdList.Get(), tex, width, height, pixels, staging)) {
-        freeSrvSlot(tex.srvIndex);
+        freeSrvSlotImmediate(tex.srvIndex);
         return kNoTexture;
     }
 
@@ -120,9 +124,10 @@ TextureId D3D12Backend::createTextureRgba8(int width, int height, const uint8_t*
     _uploadQueue->Signal(_immFence.Get(), _immFenceValue);
     if (_immFence->GetCompletedValue() < _immFenceValue) {
         HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        _immFence->SetEventOnCompletion(_immFenceValue, ev);
         if (ev != nullptr) {
-            WaitForSingleObject(ev, INFINITE);
+            if (SUCCEEDED(_immFence->SetEventOnCompletion(_immFenceValue, ev))) {
+                WaitForSingleObject(ev, INFINITE);
+            }
             CloseHandle(ev);
         }
     }
@@ -132,10 +137,41 @@ TextureId D3D12Backend::createTextureRgba8(int width, int height, const uint8_t*
     return id;
 }
 
+TextureId D3D12Backend::registerExternalTexture(ID3D12Resource* resource, DXGI_FORMAT format) {
+    if (!_isInitialized || resource == nullptr) {
+        return kNoTexture;
+    }
+
+    const UINT srvSlot = allocateSrvSlot();
+    if (srvSlot == kInvalidDescriptorSlot) {
+        return kNoTexture;
+    }
+
+    const D3D12_RESOURCE_DESC resDesc = resource->GetDesc();
+    D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+    srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srvDesc.Format = format != DXGI_FORMAT_UNKNOWN ? format : resDesc.Format;
+    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srvDesc.Texture2D.MipLevels = 1;
+    _device->CreateShaderResourceView(resource, &srvDesc, srvCpuHandle(srvSlot));
+
+    GpuTexture tex;
+    tex.resource = resource;
+    tex.srvIndex = srvSlot;
+    tex.width = static_cast<int>(resDesc.Width);
+    tex.height = static_cast<int>(resDesc.Height);
+    tex.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+    const TextureId id = _nextTextureId++;
+    _userTextures[id] = std::move(tex);
+    return id;
+}
+
 void D3D12Backend::destroyTexture(TextureId textureId) {
     const auto it = _userTextures.find(textureId);
     if (it != _userTextures.end()) {
-        freeSrvSlot(it->second.srvIndex);
+        retireResource(it->second.resource);
+        retireSrvSlot(it->second.srvIndex);
         _userTextures.erase(it);
     }
 }
@@ -159,6 +195,11 @@ void D3D12Backend::render(
     }
 
     _frameSlot = (_frameSlot + 1) % kFramesInFlight;
+    _retiredResources[_frameSlot].clear();
+    for (UINT slot : _retiredSrvSlots[_frameSlot]) {
+        freeSrvSlotImmediate(slot);
+    }
+    _retiredSrvSlots[_frameSlot].clear();
 
     if (!_whiteUploaded) {
         const uint8_t px[4] = {255, 255, 255, 255};
@@ -264,6 +305,9 @@ void D3D12Backend::render(
                 continue;
             }
             const size_t slot = acquireLayerTarget(viewportWidth, viewportHeight);
+            if (slot == kInvalidTargetSlot) {
+                continue;
+            }
             transitionResource(
                 commandList,
                 _layerPool[slot].color,
@@ -285,6 +329,10 @@ void D3D12Backend::render(
             }
             const ActiveLayer finished = layerStack.back();
             layerStack.pop_back();
+            const Rect fullViewport(0.0f, 0.0f, viewport.x, viewport.y);
+            const Rect compositeBounds = finished.params.bounds.isEmpty()
+                ? fullViewport
+                : finished.params.bounds.intersect(fullViewport);
 
             transitionResource(
                 commandList,
@@ -292,14 +340,11 @@ void D3D12Backend::render(
                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
             UINT compositeSrvIdx = _layerPool[finished.slot].color.srvIndex;
-            if (finished.params.blurRadius > 0.01f) {
-                const Rect blurBounds = finished.params.bounds.isEmpty()
-                    ? Rect(0.0f, 0.0f, viewport.x, viewport.y)
-                    : finished.params.bounds;
+            if (finished.params.blurRadius > kMinBlurRadius && !compositeBounds.isEmpty()) {
                 compositeSrvIdx = runTwoPassBlur(
                     commandList,
                     compositeSrvIdx,
-                    blurBounds,
+                    compositeBounds,
                     finished.params.blurRadius,
                     viewportWidth,
                     viewportHeight,
@@ -313,16 +358,19 @@ void D3D12Backend::render(
             commandList->RSSetViewports(1, &vp);
 
             D3D12_RECT scissor{};
-            if (computeD3D12Scissor(finished.clipRect, viewportWidth, viewportHeight, scissor) &&
+            if (!compositeBounds.isEmpty() &&
+                computeD3D12Scissor(finished.clipRect, viewportWidth, viewportHeight, scissor) &&
                 quadOffset + sizeof(EffectVertex) * 6 <= _effectQuadBuffers[_frameSlot].capacity) {
                 commandList->RSSetScissorRects(1, &scissor);
 
+                const float invW = 1.0f / viewport.x;
+                const float invH = 1.0f / viewport.y;
                 auto* dstVerts = reinterpret_cast<EffectVertex*>(
                     static_cast<uint8_t*>(_effectQuadBuffers[_frameSlot].mapped) + quadOffset);
                 writeQuadVerts(
-                    Rect(0.0f, 0.0f, viewport.x, viewport.y),
-                    Vec2(0.0f, 0.0f),
-                    Vec2(1.0f, 1.0f),
+                    compositeBounds,
+                    Vec2(compositeBounds.x * invW, compositeBounds.y * invH),
+                    Vec2(compositeBounds.right() * invW, compositeBounds.bottom() * invH),
                     dstVerts);
 
                 EffectRootConstants rc{};
@@ -357,16 +405,29 @@ void D3D12Backend::render(
         }
 
         if (command.kind == DrawCommandKind::BackdropBlur) {
-            if (!canSwitchRtv || _backdropTexture == kNoTexture) {
+            if (!canSwitchRtv) {
                 continue;
             }
-            const auto it = _userTextures.find(_backdropTexture);
-            if (it == _userTextures.end()) {
+            UINT backdropSrvIndex = kInvalidDescriptorSlot;
+            if (!layerStack.empty()) {
+                OffscreenTarget& activeLayer = _layerPool[layerStack.back().slot];
+                transitionResource(
+                    commandList,
+                    activeLayer.color,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                backdropSrvIndex = activeLayer.color.srvIndex;
+            } else if (_backdropTexture != kNoTexture) {
+                const auto it = _userTextures.find(_backdropTexture);
+                if (it != _userTextures.end()) {
+                    backdropSrvIndex = it->second.srvIndex;
+                }
+            }
+            if (backdropSrvIndex == kInvalidDescriptorSlot) {
                 continue;
             }
 
             const Rect& box = command.effect.bounds;
-            const float pad = std::ceil(command.effect.blurRadius * 2.0f);
+            const float pad = std::ceil(command.effect.blurRadius * kBlurHaloFactor);
             const Rect padded = Rect(
                 box.x - pad,
                 box.y - pad,
@@ -375,7 +436,7 @@ void D3D12Backend::render(
 
             const UINT blurredIdx = runTwoPassBlur(
                 commandList,
-                it->second.srvIndex,
+                backdropSrvIndex,
                 padded,
                 command.effect.blurRadius,
                 viewportWidth,
@@ -383,6 +444,12 @@ void D3D12Backend::render(
                 _effectQuadBuffers[_frameSlot],
                 quadOffset);
 
+            if (!layerStack.empty()) {
+                transitionResource(
+                    commandList,
+                    _layerPool[layerStack.back().slot].color,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET);
+            }
             const D3D12_CPU_DESCRIPTOR_HANDLE dstRtv = activeRtvHandle();
             commandList->OMSetRenderTargets(1, &dstRtv, FALSE, nullptr);
             const D3D12_VIEWPORT vp{0.0f, 0.0f, viewport.x, viewport.y, 0.0f, 1.0f};
@@ -452,12 +519,13 @@ void D3D12Backend::render(
 
         UINT srvSlot = _whiteTexture.srvIndex;
         if (command.textureId == kFontAtlasTexture) {
-            if (_fontAtlasTexture.resource != nullptr) {
+            if (_fontAtlasTexture.resource != nullptr &&
+                _fontAtlasTexture.srvIndex != kInvalidDescriptorSlot) {
                 srvSlot = _fontAtlasTexture.srvIndex;
             }
         } else if (command.textureId != kNoTexture) {
             const auto it = _userTextures.find(command.textureId);
-            if (it != _userTextures.end()) {
+            if (it != _userTextures.end() && it->second.srvIndex != kInvalidDescriptorSlot) {
                 srvSlot = it->second.srvIndex;
             }
         }
@@ -502,12 +570,24 @@ UINT D3D12Backend::allocateSrvSlot() {
     if (_nextSrvSlot < kMaxSrvDescriptors) {
         return _nextSrvSlot++;
     }
-    return 0;
+    return kInvalidDescriptorSlot;
 }
 
-void D3D12Backend::freeSrvSlot(UINT index) {
+void D3D12Backend::freeSrvSlotImmediate(UINT index) {
     if (index > 1 && index < kMaxSrvDescriptors) {
         _freeSrvSlots.push_back(index);
+    }
+}
+
+void D3D12Backend::retireResource(ComPtr<ID3D12Resource> resource) {
+    if (resource != nullptr) {
+        _retiredResources[_frameSlot].push_back(std::move(resource));
+    }
+}
+
+void D3D12Backend::retireSrvSlot(UINT index) {
+    if (index > 1 && index < kMaxSrvDescriptors) {
+        _retiredSrvSlots[_frameSlot].push_back(index);
     }
 }
 
@@ -537,9 +617,12 @@ bool D3D12Backend::ensureUploadBuffer(UploadBuffer& buf, uint64_t requiredBytes)
         return true;
     }
 
-    if (buf.resource != nullptr && buf.mapped != nullptr) {
-        buf.resource->Unmap(0, nullptr);
-        buf.mapped = nullptr;
+    if (buf.resource != nullptr) {
+        if (buf.mapped != nullptr) {
+            buf.resource->Unmap(0, nullptr);
+            buf.mapped = nullptr;
+        }
+        retireResource(std::move(buf.resource));
     }
     buf.resource.Reset();
 
@@ -600,7 +683,24 @@ bool D3D12Backend::recordTextureUpload(
     int height,
     const uint8_t* pixels,
     UploadBuffer& staging) {
+    if (target.srvIndex == kInvalidDescriptorSlot) {
+        target.srvIndex = allocateSrvSlot();
+        if (target.srvIndex == kInvalidDescriptorSlot) {
+            return false;
+        }
+    }
+
     if (target.resource == nullptr || target.width != width || target.height != height) {
+        if (target.resource != nullptr) {
+            retireResource(std::move(target.resource));
+            if (target.srvIndex > 1) {
+                retireSrvSlot(target.srvIndex);
+                target.srvIndex = allocateSrvSlot();
+                if (target.srvIndex == kInvalidDescriptorSlot) {
+                    return false;
+                }
+            }
+        }
         target.resource.Reset();
 
         D3D12_HEAP_PROPERTIES heapProps{};
@@ -641,7 +741,7 @@ bool D3D12Backend::recordTextureUpload(
         transitionResource(cmd, target, D3D12_RESOURCE_STATE_COPY_DEST);
     }
 
-    const UINT srcRowBytes = static_cast<UINT>(width * 4);
+    const UINT srcRowBytes = static_cast<UINT>(width) * 4u;
     const UINT dstRowPitch = alignRowPitch(srcRowBytes);
     const uint64_t totalBytes = static_cast<uint64_t>(dstRowPitch) * static_cast<uint64_t>(height);
     if (!ensureUploadBuffer(staging, totalBytes)) {
@@ -685,14 +785,24 @@ bool D3D12Backend::ensureOffscreenTarget(OffscreenTarget& target, int width, int
         return true;
     }
 
-    if (target.color.srvIndex == 0) {
-        target.color.srvIndex = allocateSrvSlot();
-    }
-    if (target.rtvIndex == 0 && _nextRtvSlot < kMaxRtvDescriptors) {
-        target.rtvIndex = _nextRtvSlot++;
+    if (target.color.resource != nullptr) {
+        retireResource(std::move(target.color.resource));
+        retireSrvSlot(target.color.srvIndex);
+        target.color.srvIndex = kInvalidDescriptorSlot;
     }
 
-    target.color.resource.Reset();
+    if (target.color.srvIndex == kInvalidDescriptorSlot) {
+        target.color.srvIndex = allocateSrvSlot();
+        if (target.color.srvIndex == kInvalidDescriptorSlot) {
+            return false;
+        }
+    }
+    if (target.rtvIndex == kInvalidDescriptorSlot) {
+        if (_nextRtvSlot >= kMaxRtvDescriptors) {
+            return false;
+        }
+        target.rtvIndex = _nextRtvSlot++;
+    }
 
     D3D12_HEAP_PROPERTIES heapProps{};
     heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -743,13 +853,17 @@ bool D3D12Backend::ensureOffscreenTarget(OffscreenTarget& target, int width, int
 size_t D3D12Backend::acquireLayerTarget(int width, int height) {
     for (size_t i = 0; i < _layerPool.size(); i++) {
         if (!_layerInUse[i]) {
-            ensureOffscreenTarget(_layerPool[i], width, height);
+            if (!ensureOffscreenTarget(_layerPool[i], width, height)) {
+                return kInvalidTargetSlot;
+            }
             _layerInUse[i] = true;
             return i;
         }
     }
     OffscreenTarget created;
-    ensureOffscreenTarget(created, width, height);
+    if (!ensureOffscreenTarget(created, width, height)) {
+        return kInvalidTargetSlot;
+    }
     _layerPool.push_back(std::move(created));
     _layerInUse.push_back(true);
     return _layerPool.size() - 1;
@@ -780,7 +894,9 @@ UINT D3D12Backend::runTwoPassBlur(
         }
         transitionResource(cmd, dst.color, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const D3D12_CPU_DESCRIPTOR_HANDLE dstRtv = rtvCpuHandle(dst.rtvIndex);
+        const FLOAT clearZero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         cmd->OMSetRenderTargets(1, &dstRtv, FALSE, nullptr);
+        cmd->ClearRenderTargetView(dstRtv, clearZero, 0, nullptr);
 
         const D3D12_VIEWPORT vp{
             0.0f,
@@ -1043,5 +1159,4 @@ bool D3D12Backend::initializeResources() {
 
     return true;
 }
-
 }

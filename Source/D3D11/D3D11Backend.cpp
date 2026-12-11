@@ -11,9 +11,7 @@
 #include <cstring>
 
 namespace holo {
-
 namespace {
-
 using Microsoft::WRL::ComPtr;
 
 struct UiConstantsData {
@@ -50,6 +48,8 @@ struct SavedD3D11State {
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11GeometryShader> gs;
+    ComPtr<ID3D11HullShader> hs;
+    ComPtr<ID3D11DomainShader> ds;
     D3D11_PRIMITIVE_TOPOLOGY primitiveTopology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ComPtr<ID3D11Buffer> indexBuffer;
     ComPtr<ID3D11Buffer> vertexBuffer;
@@ -77,6 +77,8 @@ SavedD3D11State captureD3D11State(ID3D11DeviceContext* ctx) {
     ctx->PSGetShader(s.ps.GetAddressOf(), nullptr, nullptr);
     ctx->VSGetShader(s.vs.GetAddressOf(), nullptr, nullptr);
     ctx->GSGetShader(s.gs.GetAddressOf(), nullptr, nullptr);
+    ctx->HSGetShader(s.hs.GetAddressOf(), nullptr, nullptr);
+    ctx->DSGetShader(s.ds.GetAddressOf(), nullptr, nullptr);
     ctx->VSGetConstantBuffers(0, 1, s.vsConstantBuffer.GetAddressOf());
     ctx->PSGetConstantBuffers(0, 1, s.psConstantBuffer.GetAddressOf());
     ctx->IAGetPrimitiveTopology(&s.primitiveTopology);
@@ -106,6 +108,8 @@ void restoreD3D11State(ID3D11DeviceContext* ctx, const SavedD3D11State& s) {
     ctx->PSSetShader(s.ps.Get(), nullptr, 0);
     ctx->VSSetShader(s.vs.Get(), nullptr, 0);
     ctx->GSSetShader(s.gs.Get(), nullptr, 0);
+    ctx->HSSetShader(s.hs.Get(), nullptr, 0);
+    ctx->DSSetShader(s.ds.Get(), nullptr, 0);
     ID3D11Buffer* vsCb = s.vsConstantBuffer.Get();
     ctx->VSSetConstantBuffers(0, 1, &vsCb);
     ID3D11Buffer* psCb = s.psConstantBuffer.Get();
@@ -137,7 +141,6 @@ bool applyD3D11Scissor(
     ctx->RSSetScissorRects(1, &rect);
     return true;
 }
-
 }
 
 D3D11Backend::D3D11Backend(
@@ -263,6 +266,9 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
     for (const DrawCommand& command : drawList.commands()) {
         if (command.kind == DrawCommandKind::PushLayer) {
             const size_t slot = acquireLayerSlot(viewportWidth, viewportHeight);
+            if (slot == kInvalidSlot) {
+                continue;
+            }
             layerStack.push_back(ActiveLayer{slot, command.effect, command.clipRect});
             const FLOAT clearRgba[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             ctx->ClearRenderTargetView(_layerPool[slot].rtv.Get(), clearRgba);
@@ -276,16 +282,17 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
             }
             const ActiveLayer finished = layerStack.back();
             layerStack.pop_back();
+            const Rect fullViewport(0.0f, 0.0f, viewport.x, viewport.y);
+            const Rect compositeBounds = finished.params.bounds.isEmpty()
+                ? fullViewport
+                : finished.params.bounds.intersect(fullViewport);
 
             ID3D11ShaderResourceView* compositeSrv = _layerPool[finished.slot].srv.Get();
-            if (finished.params.blurRadius > 0.01f) {
-                const Rect blurBounds = finished.params.bounds.isEmpty()
-                    ? Rect(0.0f, 0.0f, viewport.x, viewport.y)
-                    : finished.params.bounds;
+            if (finished.params.blurRadius > 0.01f && !compositeBounds.isEmpty()) {
                 compositeSrv = runTwoPassBlur(
                     ctx,
                     compositeSrv,
-                    blurBounds,
+                    compositeBounds,
                     finished.params.blurRadius,
                     viewportWidth,
                     viewportHeight);
@@ -296,7 +303,8 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
             const D3D11_VIEWPORT vp{0.0f, 0.0f, viewport.x, viewport.y, 0.0f, 1.0f};
             ctx->RSSetViewports(1, &vp);
 
-            if (applyD3D11Scissor(ctx, finished.clipRect, viewportWidth, viewportHeight)) {
+            if (!compositeBounds.isEmpty() &&
+                applyD3D11Scissor(ctx, finished.clipRect, viewportWidth, viewportHeight)) {
                 const FLOAT blendFactor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
                 ctx->OMSetBlendState(_premulBlendState.Get(), blendFactor, 0xFFFFFFFFu);
 
@@ -329,11 +337,13 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
                 ID3D11SamplerState* samp = _linearSampler.Get();
                 ctx->PSSetSamplers(0, 1, &samp);
 
+                const float invW = 1.0f / viewport.x;
+                const float invH = 1.0f / viewport.y;
                 drawEffectQuad(
                     ctx,
-                    Rect(0.0f, 0.0f, viewport.x, viewport.y),
-                    Vec2(0.0f, 0.0f),
-                    Vec2(1.0f, 1.0f));
+                    compositeBounds,
+                    Vec2(compositeBounds.x * invW, compositeBounds.y * invH),
+                    Vec2(compositeBounds.right() * invW, compositeBounds.bottom() * invH));
 
                 ID3D11ShaderResourceView* nullSrv = nullptr;
                 ctx->PSSetShaderResources(0, 1, &nullSrv);
@@ -351,7 +361,8 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
                 viewportWidth,
                 viewportHeight,
                 activeRtv(),
-                activeDsv());
+                activeDsv(),
+                layerStack.empty());
             bindUiPipeline(ctx, viewport, activeRtv(), activeDsv());
             continue;
         }
@@ -459,13 +470,17 @@ bool D3D11Backend::ensureRenderTarget(RenderTargetSlot& slot, int width, int hei
 size_t D3D11Backend::acquireLayerSlot(int width, int height) {
     for (size_t i = 0; i < _layerPool.size(); i++) {
         if (!_layerInUse[i]) {
-            ensureRenderTarget(_layerPool[i], width, height);
+            if (!ensureRenderTarget(_layerPool[i], width, height)) {
+                return kInvalidSlot;
+            }
             _layerInUse[i] = true;
             return i;
         }
     }
     RenderTargetSlot created;
-    ensureRenderTarget(created, width, height);
+    if (!ensureRenderTarget(created, width, height)) {
+        return kInvalidSlot;
+    }
     _layerPool.push_back(std::move(created));
     _layerInUse.push_back(true);
     return _layerPool.size() - 1;
@@ -516,6 +531,8 @@ ID3D11ShaderResourceView* D3D11Backend::runTwoPassBlur(
         ID3D11ShaderResourceView* nullSrv = nullptr;
         ctx->PSSetShaderResources(0, 1, &nullSrv);
         ctx->OMSetRenderTargets(1, &dstRtv, nullptr);
+        const FLOAT clearZero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        ctx->ClearRenderTargetView(dstRtv, clearZero);
 
         if (!applyD3D11Scissor(ctx, region, viewportWidth, viewportHeight)) {
             return;
@@ -553,14 +570,15 @@ void D3D11Backend::executeBackdropBlur(
     int viewportWidth,
     int viewportHeight,
     ID3D11RenderTargetView* activeRtv,
-    ID3D11DepthStencilView* activeDsv) {
+    ID3D11DepthStencilView* activeDsv,
+    bool isRootTarget) {
     const Rect& box = command.effect.bounds;
     if (box.isEmpty() || command.effect.blurRadius <= 0.01f) {
         return;
     }
 
     ID3D11ShaderResourceView* sourceSrv = nullptr;
-    if (_userBackdropTexture != kNoTexture) {
+    if (isRootTarget && _userBackdropTexture != kNoTexture) {
         const auto it = _userTextures.find(_userBackdropTexture);
         if (it != _userTextures.end()) {
             sourceSrv = it->second.Get();
@@ -588,13 +606,18 @@ void D3D11Backend::executeBackdropBlur(
                     if (SUCCEEDED(_device->CreateTexture2D(
                             &copyDesc,
                             nullptr,
-                            _backdropCopyTex.GetAddressOf()))) {
-                        _device->CreateShaderResourceView(
+                            _backdropCopyTex.GetAddressOf())) &&
+                        SUCCEEDED(_device->CreateShaderResourceView(
                             _backdropCopyTex.Get(),
                             nullptr,
-                            _backdropCopySrv.GetAddressOf());
+                            _backdropCopySrv.GetAddressOf()))) {
                         _backdropCopyWidth = static_cast<int>(rtDesc.Width);
                         _backdropCopyHeight = static_cast<int>(rtDesc.Height);
+                    } else {
+                        _backdropCopyTex.Reset();
+                        _backdropCopySrv.Reset();
+                        _backdropCopyWidth = 0;
+                        _backdropCopyHeight = 0;
                     }
                 }
                 if (_backdropCopyTex != nullptr && _backdropCopySrv != nullptr) {
@@ -760,6 +783,8 @@ void D3D11Backend::bindUiPipeline(
     ID3D11SamplerState* samp = _linearSampler.Get();
     ctx->PSSetSamplers(0, 1, &samp);
     ctx->GSSetShader(nullptr, nullptr, 0);
+    ctx->HSSetShader(nullptr, nullptr, 0);
+    ctx->DSSetShader(nullptr, nullptr, 0);
 }
 
 void D3D11Backend::syncFontAtlasTexture(ID3D11DeviceContext* ctx) {
@@ -790,14 +815,19 @@ void D3D11Backend::syncFontAtlasTexture(ID3D11DeviceContext* ctx) {
         initData.pSysMem = pixels.data();
         initData.SysMemPitch = static_cast<UINT>(width * 4);
 
-        if (SUCCEEDED(_device->CreateTexture2D(&desc, &initData, _fontAtlasTex.GetAddressOf()))) {
-            _device->CreateShaderResourceView(
+        if (SUCCEEDED(_device->CreateTexture2D(&desc, &initData, _fontAtlasTex.GetAddressOf())) &&
+            SUCCEEDED(_device->CreateShaderResourceView(
                 _fontAtlasTex.Get(),
                 nullptr,
-                _fontAtlasSrv.GetAddressOf());
+                _fontAtlasSrv.GetAddressOf()))) {
             _uploadedAtlasWidth = width;
             _uploadedAtlasHeight = height;
             _uploadedAtlasRevision = atlas.revision();
+        } else {
+            _fontAtlasTex.Reset();
+            _fontAtlasSrv.Reset();
+            _uploadedAtlasWidth = 0;
+            _uploadedAtlasHeight = 0;
         }
     } else {
         ctx->UpdateSubresource(
@@ -987,5 +1017,4 @@ bool D3D11Backend::initializeResources() {
 
     return true;
 }
-
 }

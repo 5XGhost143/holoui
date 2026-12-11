@@ -6,7 +6,6 @@
 #include <cstdint>
 
 namespace holo {
-
 using TextureId = uint64_t;
 inline constexpr TextureId kNoTexture = 0;
 
@@ -43,5 +42,4 @@ struct DrawCommand {
     TextureId textureId = kNoTexture;
     LayerEffectParams effect;
 };
-
 }

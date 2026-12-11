@@ -1,5 +1,7 @@
 #include "Core/Holo.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <string>
 
@@ -16,12 +18,17 @@
 #include <wrl/client.h>
 
 namespace {
-
 using Microsoft::WRL::ComPtr;
+
+constexpr float kDefaultDeltaTime = 1.0f / 60.0f;
+constexpr float kMinDeltaTime = 0.0001f;
+constexpr float kMaxDeltaTime = 0.1f;
+constexpr int kSmokeTestFrameCount = 2;
 
 struct MinimalD3D11State {
     int width = 760;
     int height = 520;
+    bool isMinimized = false;
     float mouseX = 0.0f;
     float mouseY = 0.0f;
     bool mouseDown = false;
@@ -30,13 +37,14 @@ struct MinimalD3D11State {
     int saveCount = 0;
 };
 
-void buildMinimalUI(holo::Context& ui, MinimalD3D11State& state) {
+void buildMinimalUI(holo::Context& ui, MinimalD3D11State& state, float deltaTime) {
     ui.beginFrame(
         static_cast<float>(state.width),
         static_cast<float>(state.height),
         state.mouseX,
         state.mouseY,
-        state.mouseDown);
+        state.mouseDown,
+        deltaTime);
 
     const auto panelStyle = holo::style()
         .width(340)
@@ -71,14 +79,15 @@ void buildMinimalUI(holo::Context& ui, MinimalD3D11State& state) {
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* state = reinterpret_cast<MinimalD3D11State*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
-        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        const auto* createStruct = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(createStruct->lpCreateParams));
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     if (state != nullptr) {
         switch (msg) {
         case WM_SIZE:
-            if (LOWORD(lParam) > 0 && HIWORD(lParam) > 0) {
+            state->isMinimized = (wParam == SIZE_MINIMIZED || LOWORD(lParam) == 0 || HIWORD(lParam) == 0);
+            if (!state->isMinimized) {
                 state->width = LOWORD(lParam);
                 state->height = HIWORD(lParam);
             }
@@ -95,13 +104,19 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             state->mouseDown = false;
             ReleaseCapture();
             return 0;
+        case WM_CAPTURECHANGED:
+            state->mouseDown = false;
+            return 0;
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
                 state->running = false;
-                PostQuitMessage(0);
+                DestroyWindow(hwnd);
             }
             return 0;
         case WM_CLOSE:
+            state->running = false;
+            DestroyWindow(hwnd);
+            return 0;
         case WM_DESTROY:
             state->running = false;
             PostQuitMessage(0);
@@ -113,138 +128,187 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+bool createRenderTarget(
+    IDXGISwapChain* swapChain,
+    ID3D11Device* device,
+    ComPtr<ID3D11Texture2D>& outBackBuffer,
+    ComPtr<ID3D11RenderTargetView>& outRtv) {
+    outRtv.Reset();
+    outBackBuffer.Reset();
+    if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(outBackBuffer.GetAddressOf())))) {
+        return false;
+    }
+    return SUCCEEDED(device->CreateRenderTargetView(outBackBuffer.Get(), nullptr, outRtv.GetAddressOf()));
+}
+
 int runMinimalD3D11(bool smokeTest) {
     MinimalD3D11State state;
-    HINSTANCE inst = GetModuleHandleW(nullptr);
+    HINSTANCE instance = GetModuleHandleW(nullptr);
 
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = wndProc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"HoloD3D11MinimalWin";
-    RegisterClassExW(&wc);
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.style = CS_HREDRAW | CS_VREDRAW;
+    windowClass.lpfnWndProc = wndProc;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    windowClass.lpszClassName = L"HoloD3D11MinimalWin";
+    RegisterClassExW(&windowClass);
 
-    RECT r{0, 0, state.width, state.height};
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    RECT windowRect{0, 0, state.width, state.height};
+    AdjustWindowRect(&windowRect, WS_OVERLAPPEDWINDOW, FALSE);
 
     HWND hwnd = CreateWindowExW(
         0,
-        wc.lpszClassName,
+        windowClass.lpszClassName,
         L"HoloUI - Direct3D 11 Minimal",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        r.right - r.left,
-        r.bottom - r.top,
+        windowRect.right - windowRect.left,
+        windowRect.bottom - windowRect.top,
         nullptr,
         nullptr,
-        inst,
+        instance,
         &state);
     if (hwnd == nullptr) {
+        UnregisterClassW(windowClass.lpszClassName, instance);
         return 1;
     }
     ShowWindow(hwnd, smokeTest ? SW_HIDE : SW_SHOW);
 
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Width = static_cast<UINT>(state.width);
-    sd.BufferDesc.Height = static_cast<UINT>(state.height);
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hwnd;
-    sd.SampleDesc.Count = 1;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    DXGI_SWAP_CHAIN_DESC swapChainDesc{};
+    swapChainDesc.BufferCount = 2;
+    swapChainDesc.BufferDesc.Width = static_cast<UINT>(state.width);
+    swapChainDesc.BufferDesc.Height = static_cast<UINT>(state.height);
+    swapChainDesc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    swapChainDesc.OutputWindow = hwnd;
+    swapChainDesc.SampleDesc.Count = 1;
+    swapChainDesc.Windowed = TRUE;
+    swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
     ComPtr<IDXGISwapChain> swapChain;
     ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> ctx;
-    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDeviceAndSwapChain(
+    ComPtr<ID3D11DeviceContext> deviceContext;
+    const D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_0;
+    HRESULT createResult = D3D11CreateDeviceAndSwapChain(
+        nullptr,
+        D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        0,
+        &featureLevel,
+        1,
+        D3D11_SDK_VERSION,
+        &swapChainDesc,
+        swapChain.GetAddressOf(),
+        device.GetAddressOf(),
+        nullptr,
+        deviceContext.GetAddressOf());
+    if (FAILED(createResult)) {
+        createResult = D3D11CreateDeviceAndSwapChain(
             nullptr,
-            D3D_DRIVER_TYPE_HARDWARE,
+            D3D_DRIVER_TYPE_WARP,
             nullptr,
             0,
-            &level,
+            &featureLevel,
             1,
             D3D11_SDK_VERSION,
-            &sd,
+            &swapChainDesc,
             swapChain.GetAddressOf(),
             device.GetAddressOf(),
             nullptr,
-            ctx.GetAddressOf()))) {
+            deviceContext.GetAddressOf());
+    }
+    if (FAILED(createResult)) {
         DestroyWindow(hwnd);
-        UnregisterClassW(wc.lpszClassName, inst);
+        UnregisterClassW(windowClass.lpszClassName, instance);
         return 1;
     }
 
-    ComPtr<ID3D11Texture2D> backBuf;
-    ComPtr<ID3D11RenderTargetView> rtv;
-    swapChain->GetBuffer(0, IID_PPV_ARGS(backBuf.GetAddressOf()));
-    device->CreateRenderTargetView(backBuf.Get(), nullptr, rtv.GetAddressOf());
+    ComPtr<ID3D11Texture2D> backBuffer;
+    ComPtr<ID3D11RenderTargetView> renderTargetView;
+    if (!createRenderTarget(swapChain.Get(), device.Get(), backBuffer, renderTargetView)) {
+        DestroyWindow(hwnd);
+        UnregisterClassW(windowClass.lpszClassName, instance);
+        return 1;
+    }
 
-    int code = 0;
+    int exitCode = 0;
     {
         holo::Context ui;
-        holo::D3D11Backend backend(ui, device.Get(), ctx.Get());
+        holo::D3D11Backend backend(ui, device.Get(), deviceContext.Get());
         if (!backend.isValid()) {
-            code = 1;
+            exitCode = 1;
         } else {
-            int frames = 0;
-            int cachedW = state.width;
-            int cachedH = state.height;
+            int renderedFrames = 0;
+            int cachedWidth = state.width;
+            int cachedHeight = state.height;
+            auto previousTime = std::chrono::steady_clock::now();
             while (state.running) {
-                MSG m{};
-                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-                    if (m.message == WM_QUIT) {
+                MSG message{};
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                    if (message.message == WM_QUIT) {
                         state.running = false;
                     }
-                    TranslateMessage(&m);
-                    DispatchMessageW(&m);
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
                 }
                 if (!state.running) {
                     break;
                 }
-
-                if (state.width != cachedW || state.height != cachedH) {
-                    rtv.Reset();
-                    backBuf.Reset();
-                    swapChain->ResizeBuffers(
-                        0,
-                        static_cast<UINT>(state.width),
-                        static_cast<UINT>(state.height),
-                        DXGI_FORMAT_UNKNOWN,
-                        0);
-                    swapChain->GetBuffer(0, IID_PPV_ARGS(backBuf.GetAddressOf()));
-                    device->CreateRenderTargetView(backBuf.Get(), nullptr, rtv.GetAddressOf());
-                    cachedW = state.width;
-                    cachedH = state.height;
+                if (state.isMinimized) {
+                    Sleep(10);
+                    continue;
                 }
 
-                const FLOAT clearColor[4] = {0.09f, 0.09f, 0.13f, 1.0f};
-                ID3D11RenderTargetView* target = rtv.Get();
-                ctx->OMSetRenderTargets(1, &target, nullptr);
-                ctx->ClearRenderTargetView(target, clearColor);
+                if (state.width != cachedWidth || state.height != cachedHeight) {
+                    renderTargetView.Reset();
+                    backBuffer.Reset();
+                    if (FAILED(swapChain->ResizeBuffers(
+                            0,
+                            static_cast<UINT>(state.width),
+                            static_cast<UINT>(state.height),
+                            DXGI_FORMAT_UNKNOWN,
+                            0)) ||
+                        !createRenderTarget(swapChain.Get(), device.Get(), backBuffer, renderTargetView)) {
+                        exitCode = 1;
+                        break;
+                    }
+                    cachedWidth = state.width;
+                    cachedHeight = state.height;
+                }
 
-                buildMinimalUI(ui, state);
+                const auto currentTime = std::chrono::steady_clock::now();
+                float deltaTime = kDefaultDeltaTime;
+                if (!smokeTest && renderedFrames > 0) {
+                    const float rawSeconds = std::chrono::duration<float>(currentTime - previousTime).count();
+                    deltaTime = std::clamp(rawSeconds, kMinDeltaTime, kMaxDeltaTime);
+                }
+                previousTime = currentTime;
+
+                const FLOAT clearColor[4] = {0.09f, 0.09f, 0.13f, 1.0f};
+                ID3D11RenderTargetView* target = renderTargetView.Get();
+                deviceContext->OMSetRenderTargets(1, &target, nullptr);
+                deviceContext->ClearRenderTargetView(target, clearColor);
+
+                buildMinimalUI(ui, state, deltaTime);
                 backend.render();
                 swapChain->Present(1, 0);
 
-                frames += 1;
-                if (smokeTest && frames >= 2) {
+                renderedFrames += 1;
+                if (smokeTest && renderedFrames >= kSmokeTestFrameCount) {
                     break;
                 }
             }
         }
     }
 
-    DestroyWindow(hwnd);
-    UnregisterClassW(wc.lpszClassName, inst);
-    return code;
+    if (IsWindow(hwnd)) {
+        DestroyWindow(hwnd);
+    }
+    UnregisterClassW(windowClass.lpszClassName, instance);
+    return exitCode;
 }
-
 }
 
 int main(int argc, char** argv) {

@@ -11,8 +11,9 @@
 #include <cstddef>
 
 namespace holo {
-
 namespace {
+constexpr float kMinBlurRadius = 0.01f;
+constexpr float kBlurHaloFactor = 2.0f;
 
 struct EffectVertex {
     Vec2 position;
@@ -27,6 +28,7 @@ struct SavedGlState {
     GLint lastVertexArray = 0;
     GLint lastDrawFramebuffer = 0;
     GLint lastReadFramebuffer = 0;
+    GLint lastUnpackAlignment = 4;
     GLint lastViewport[4]{};
     GLint lastScissorBox[4]{};
     GLfloat lastClearColorFloat[4]{};
@@ -53,6 +55,7 @@ SavedGlState captureGlState(const gl::OpenGLFunctions& funcs) {
     glGetIntegerv(gl::kVertexArrayBinding, &state.lastVertexArray);
     glGetIntegerv(gl::kDrawFramebufferBinding, &state.lastDrawFramebuffer);
     glGetIntegerv(gl::kReadFramebufferBinding, &state.lastReadFramebuffer);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &state.lastUnpackAlignment);
     glGetIntegerv(GL_VIEWPORT, state.lastViewport);
     glGetIntegerv(GL_SCISSOR_BOX, state.lastScissorBox);
     glGetFloatv(GL_COLOR_CLEAR_VALUE, state.lastClearColorFloat);
@@ -78,6 +81,7 @@ void restoreGlState(const gl::OpenGLFunctions& funcs, const SavedGlState& state)
     funcs.activeTexture(static_cast<GLenum>(state.lastActiveTexture));
     funcs.bindVertexArray(static_cast<GLuint>(state.lastVertexArray));
     funcs.bindBuffer(gl::kArrayBuffer, static_cast<GLuint>(state.lastArrayBuffer));
+    glPixelStorei(GL_UNPACK_ALIGNMENT, state.lastUnpackAlignment);
     funcs.blendEquationSeparate(
         static_cast<GLenum>(state.lastBlendEquationRgb),
         static_cast<GLenum>(state.lastBlendEquationAlpha));
@@ -197,7 +201,6 @@ bool applyScissorRect(const Rect& clipRect, int viewportWidth, int viewportHeigh
     glScissor(clipLeft, viewportHeight - clipBottom, scissorWidth, scissorHeight);
     return true;
 }
-
 }
 
 OpenGLBackend::OpenGLBackend(Context& context)
@@ -226,10 +229,15 @@ TextureId OpenGLBackend::createTextureRgba8(int width, int height, const uint8_t
     }
 
     GLint previousTexture = 0;
+    GLint previousUnpack = 4;
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &previousUnpack);
 
     GLuint texture = 0;
     glGenTextures(1, &texture);
+    if (texture == 0) {
+        return kNoTexture;
+    }
     glBindTexture(GL_TEXTURE_2D, texture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -247,7 +255,9 @@ TextureId OpenGLBackend::createTextureRgba8(int width, int height, const uint8_t
         GL_UNSIGNED_BYTE,
         pixels);
 
+    glPixelStorei(GL_UNPACK_ALIGNMENT, previousUnpack);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
+    _ownedUserTextures.push_back(texture);
     return static_cast<TextureId>(texture);
 }
 
@@ -259,6 +269,9 @@ void OpenGLBackend::destroyTexture(TextureId textureId) {
     const auto glTexture = static_cast<GLuint>(textureId);
     if (glTexture != 0 && glTexture != _whiteTexture && glTexture != _fontAtlasTexture) {
         glDeleteTextures(1, &glTexture);
+        _ownedUserTextures.erase(
+            std::remove(_ownedUserTextures.begin(), _ownedUserTextures.end(), glTexture),
+            _ownedUserTextures.end());
     }
 }
 
@@ -313,6 +326,9 @@ void OpenGLBackend::render() {
     for (const DrawCommand& command : drawList.commands()) {
         if (command.kind == DrawCommandKind::PushLayer) {
             const size_t slot = acquireLayerTarget(viewportWidth, viewportHeight);
+            if (slot == kInvalidSlot) {
+                continue;
+            }
             layerStack.push_back(ActiveLayer{slot, command.effect, command.clipRect});
 
             _gl->bindFramebuffer(gl::kFramebuffer, _layerPool[slot].fbo);
@@ -332,16 +348,17 @@ void OpenGLBackend::render() {
             const ActiveLayer finished = layerStack.back();
             layerStack.pop_back();
             const OffscreenTarget& layerTarget = _layerPool[finished.targetIndex];
+            const Rect fullViewport(0.0f, 0.0f, viewport.x, viewport.y);
+            const Rect compositeRegion = finished.params.bounds.isEmpty()
+                ? fullViewport
+                : finished.params.bounds.intersect(fullViewport);
 
             uint32_t compositeTexture = layerTarget.texture;
-            if (finished.params.blurRadius > 0.01f) {
-                const Rect blurRegion = finished.params.bounds.isEmpty()
-                    ? Rect(0.0f, 0.0f, viewport.x, viewport.y)
-                    : finished.params.bounds;
+            if (finished.params.blurRadius > kMinBlurRadius && !compositeRegion.isEmpty()) {
                 compositeTexture = runTwoPassBlur(
                     layerTarget.texture,
                     true,
-                    blurRegion,
+                    compositeRegion,
                     finished.params.blurRadius,
                     viewportWidth,
                     viewportHeight);
@@ -352,7 +369,8 @@ void OpenGLBackend::render() {
             glViewport(0, 0, viewportWidth, viewportHeight);
             glEnable(GL_SCISSOR_TEST);
 
-            if (applyScissorRect(finished.clipRect, viewportWidth, viewportHeight)) {
+            if (!compositeRegion.isEmpty() &&
+                applyScissorRect(finished.clipRect, viewportWidth, viewportHeight)) {
                 glEnable(GL_BLEND);
                 _gl->blendEquation(gl::kFuncAdd);
                 _gl->blendFuncSeparate(
@@ -362,7 +380,7 @@ void OpenGLBackend::render() {
                     GL_ONE_MINUS_SRC_ALPHA);
 
                 _gl->useProgram(_effectProgram);
-                _gl->uniform2f(_effectViewportUniform, viewport.x, viewport.y);
+                _gl->uniform4f(_effectViewportUniform, viewport.x, viewport.y, 0.0f, 0.0f);
                 _gl->uniform1i(_effectTextureUniform, 0);
                 _gl->uniform4f(_effectModeAndStepUniform, 1.0f, 0.0f, 0.0f, 0.0f);
                 _gl->uniform4f(
@@ -372,11 +390,13 @@ void OpenGLBackend::render() {
                     finished.params.opacity,
                     0.0f);
 
+                const float invW = 1.0f / viewport.x;
+                const float invH = 1.0f / viewport.y;
                 glBindTexture(GL_TEXTURE_2D, compositeTexture);
                 drawEffectQuad(
-                    Rect(0.0f, 0.0f, viewport.x, viewport.y),
-                    Vec2(0.0f, 1.0f),
-                    Vec2(1.0f, 0.0f),
+                    compositeRegion,
+                    Vec2(compositeRegion.x * invW, 1.0f - compositeRegion.y * invH),
+                    Vec2(compositeRegion.right() * invW, 1.0f - compositeRegion.bottom() * invH),
                     viewportWidth,
                     viewportHeight);
             }
@@ -388,7 +408,7 @@ void OpenGLBackend::render() {
 
         if (command.kind == DrawCommandKind::BackdropBlur) {
             const uint32_t dstFbo = currentTargetFbo();
-            executeBackdropBlur(command, viewportWidth, viewportHeight, dstFbo);
+            executeBackdropBlur(command, viewportWidth, viewportHeight, dstFbo, rootFbo);
             restoreUiPipeline(viewport, dstFbo);
             continue;
         }
@@ -413,13 +433,23 @@ void OpenGLBackend::render() {
             static_cast<std::uintptr_t>(command.indexOffset) * sizeof(uint32_t);
         const void* offsetPtr = reinterpret_cast<const void*>(indexByteOffset);
 
-        if (_gl->drawElementsBaseVertex != nullptr && command.vertexOffset != 0) {
-            _gl->drawElementsBaseVertex(
-                GL_TRIANGLES,
-                static_cast<GLsizei>(command.indexCount),
-                GL_UNSIGNED_INT,
-                offsetPtr,
-                static_cast<GLint>(command.vertexOffset));
+        if (command.vertexOffset != 0) {
+            if (_gl->drawElementsBaseVertex != nullptr) {
+                _gl->drawElementsBaseVertex(
+                    GL_TRIANGLES,
+                    static_cast<GLsizei>(command.indexCount),
+                    GL_UNSIGNED_INT,
+                    offsetPtr,
+                    static_cast<GLint>(command.vertexOffset));
+            } else {
+                bindUiVertexPointers(static_cast<size_t>(command.vertexOffset));
+                glDrawElements(
+                    GL_TRIANGLES,
+                    static_cast<GLsizei>(command.indexCount),
+                    GL_UNSIGNED_INT,
+                    offsetPtr);
+                bindUiVertexPointers(0);
+            }
         } else {
             glDrawElements(
                 GL_TRIANGLES,
@@ -430,6 +460,85 @@ void OpenGLBackend::render() {
     }
 
     restoreGlState(*_gl, savedState);
+}
+
+void OpenGLBackend::bindUiVertexPointers(size_t baseVertexOffset) {
+    _gl->bindVertexArray(_vertexArray);
+    _gl->bindBuffer(gl::kArrayBuffer, _vertexBuffer);
+    constexpr GLsizei stride = static_cast<GLsizei>(sizeof(DrawVertex));
+    const size_t baseBytes = baseVertexOffset * sizeof(DrawVertex);
+
+    _gl->enableVertexAttribArray(0);
+    _gl->vertexAttribPointer(
+        0,
+        2,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, position)));
+
+    _gl->enableVertexAttribArray(1);
+    _gl->vertexAttribPointer(
+        1,
+        2,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, uv)));
+
+    _gl->enableVertexAttribArray(2);
+    _gl->vertexAttribPointer(
+        2,
+        4,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, primaryColor)));
+
+    _gl->enableVertexAttribArray(3);
+    _gl->vertexAttribPointer(
+        3,
+        4,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, secondaryColor)));
+
+    _gl->enableVertexAttribArray(4);
+    _gl->vertexAttribPointer(
+        4,
+        4,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, borderColor)));
+
+    _gl->enableVertexAttribArray(5);
+    _gl->vertexAttribPointer(
+        5,
+        4,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, localPosition)));
+
+    _gl->enableVertexAttribArray(6);
+    _gl->vertexAttribPointer(
+        6,
+        4,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, cornerRadii)));
+
+    _gl->enableVertexAttribArray(7);
+    _gl->vertexAttribPointer(
+        7,
+        4,
+        GL_FLOAT,
+        GL_FALSE,
+        stride,
+        reinterpret_cast<const void*>(baseBytes + offsetof(DrawVertex, borderWidth)));
 }
 
 bool OpenGLBackend::ensureTargetSize(OffscreenTarget& target, int width, int height) {
@@ -488,14 +597,18 @@ void OpenGLBackend::releaseOffscreenTarget(OffscreenTarget& target) {
 size_t OpenGLBackend::acquireLayerTarget(int width, int height) {
     for (size_t i = 0; i < _layerPool.size(); i++) {
         if (!_layerInUse[i]) {
-            ensureTargetSize(_layerPool[i], width, height);
+            if (!ensureTargetSize(_layerPool[i], width, height)) {
+                return kInvalidSlot;
+            }
             _layerInUse[i] = true;
             return i;
         }
     }
 
     OffscreenTarget created;
-    ensureTargetSize(created, width, height);
+    if (!ensureTargetSize(created, width, height)) {
+        return kInvalidSlot;
+    }
     _layerPool.push_back(created);
     _layerInUse.push_back(true);
     return _layerPool.size() - 1;
@@ -505,16 +618,17 @@ void OpenGLBackend::executeBackdropBlur(
     const DrawCommand& command,
     int viewportWidth,
     int viewportHeight,
-    uint32_t currentTargetFbo) {
+    uint32_t currentTargetFbo,
+    uint32_t rootFbo) {
     const Rect& box = command.effect.bounds;
-    if (box.isEmpty() || command.effect.blurRadius <= 0.01f) {
+    if (box.isEmpty() || command.effect.blurRadius <= kMinBlurRadius) {
         return;
     }
 
     uint32_t sourceTex = 0;
     bool bottomLeftOrigin = true;
 
-    if (_userBackdropTexture != kNoTexture && currentTargetFbo == 0) {
+    if (_userBackdropTexture != kNoTexture && currentTargetFbo == rootFbo) {
         sourceTex = static_cast<GLuint>(_userBackdropTexture);
         bottomLeftOrigin = _userBackdropBottomLeftOrigin;
     } else {
@@ -548,7 +662,7 @@ void OpenGLBackend::executeBackdropBlur(
         bottomLeftOrigin = true;
     }
 
-    const float pad = std::ceil(command.effect.blurRadius * 2.0f);
+    const float pad = std::ceil(command.effect.blurRadius * kBlurHaloFactor);
     const Rect paddedRegion = Rect(
         box.x - pad,
         box.y - pad,
@@ -581,10 +695,12 @@ void OpenGLBackend::executeBackdropBlur(
     const Vec2 uvBottomRight(box.right() * invW, 1.0f - box.bottom() * invH);
 
     _gl->useProgram(_effectProgram);
-    _gl->uniform2f(
+    _gl->uniform4f(
         _effectViewportUniform,
         static_cast<float>(viewportWidth),
-        static_cast<float>(viewportHeight));
+        static_cast<float>(viewportHeight),
+        0.0f,
+        0.0f);
     _gl->uniform1i(_effectTextureUniform, 0);
     _gl->uniform4f(_effectModeAndStepUniform, 1.0f, 0.0f, 0.0f, 0.0f);
     _gl->uniform4f(_effectColorAdjustUniform, 1.0f, 0.0f, 1.0f, 1.0f);
@@ -628,16 +744,21 @@ uint32_t OpenGLBackend::runTwoPassBlur(
         : Vec2(region.right() * invW, region.bottom() * invH);
 
     glDisable(GL_BLEND);
-    glEnable(GL_SCISSOR_TEST);
     _gl->useProgram(_effectProgram);
-    _gl->uniform2f(
+    _gl->uniform4f(
         _effectViewportUniform,
         static_cast<float>(viewportWidth),
-        static_cast<float>(viewportHeight));
+        static_cast<float>(viewportHeight),
+        0.0f,
+        0.0f);
     _gl->uniform1i(_effectTextureUniform, 0);
 
     _gl->bindFramebuffer(gl::kFramebuffer, _blurPing.fbo);
     glViewport(0, 0, viewportWidth, viewportHeight);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
     if (applyScissorRect(region, viewportWidth, viewportHeight)) {
         _gl->uniform4f(_effectModeAndStepUniform, 0.0f, invW, 0.0f, blurRadius);
         glBindTexture(GL_TEXTURE_2D, sourceTexture);
@@ -649,6 +770,10 @@ uint32_t OpenGLBackend::runTwoPassBlur(
 
     _gl->bindFramebuffer(gl::kFramebuffer, _blurPong.fbo);
     glViewport(0, 0, viewportWidth, viewportHeight);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
     if (applyScissorRect(region, viewportWidth, viewportHeight)) {
         _gl->uniform4f(_effectModeAndStepUniform, 0.0f, 0.0f, invH, blurRadius);
         glBindTexture(GL_TEXTURE_2D, _blurPing.texture);
@@ -741,15 +866,15 @@ bool OpenGLBackend::initializeResources() {
         return false;
     }
 
-    _viewportUniform = _gl->getUniformLocation(_shaderProgram, "uViewportSize");
+    _viewportUniform = _gl->getUniformLocation(_shaderProgram, "UiRootConstants.uViewportSize");
     _textureUniform = _gl->getUniformLocation(_shaderProgram, "uTexture");
 
-    _effectViewportUniform = _gl->getUniformLocation(_effectProgram, "uViewportSize");
+    _effectViewportUniform = _gl->getUniformLocation(_effectProgram, "EffectRootConstants.uViewportAndPad");
     _effectTextureUniform = _gl->getUniformLocation(_effectProgram, "uTexture");
-    _effectModeAndStepUniform = _gl->getUniformLocation(_effectProgram, "uEffectModeAndStep");
-    _effectColorAdjustUniform = _gl->getUniformLocation(_effectProgram, "uColorAdjust");
-    _effectMaskBoxUniform = _gl->getUniformLocation(_effectProgram, "uMaskBox");
-    _effectMaskRadiiUniform = _gl->getUniformLocation(_effectProgram, "uMaskRadii");
+    _effectModeAndStepUniform = _gl->getUniformLocation(_effectProgram, "EffectRootConstants.uEffectModeAndStep");
+    _effectColorAdjustUniform = _gl->getUniformLocation(_effectProgram, "EffectRootConstants.uColorAdjust");
+    _effectMaskBoxUniform = _gl->getUniformLocation(_effectProgram, "EffectRootConstants.uMaskBox");
+    _effectMaskRadiiUniform = _gl->getUniformLocation(_effectProgram, "EffectRootConstants.uMaskRadii");
 
     _gl->genVertexArrays(1, &_vertexArray);
     _gl->genBuffers(1, &_vertexBuffer);
@@ -758,79 +883,7 @@ bool OpenGLBackend::initializeResources() {
     _gl->bindVertexArray(_vertexArray);
     _gl->bindBuffer(gl::kArrayBuffer, _vertexBuffer);
     _gl->bindBuffer(gl::kElementArrayBuffer, _indexBuffer);
-
-    constexpr GLsizei stride = static_cast<GLsizei>(sizeof(DrawVertex));
-    _gl->enableVertexAttribArray(0);
-    _gl->vertexAttribPointer(
-        0,
-        2,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, position)));
-
-    _gl->enableVertexAttribArray(1);
-    _gl->vertexAttribPointer(
-        1,
-        2,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, uv)));
-
-    _gl->enableVertexAttribArray(2);
-    _gl->vertexAttribPointer(
-        2,
-        4,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, primaryColor)));
-
-    _gl->enableVertexAttribArray(3);
-    _gl->vertexAttribPointer(
-        3,
-        4,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, secondaryColor)));
-
-    _gl->enableVertexAttribArray(4);
-    _gl->vertexAttribPointer(
-        4,
-        4,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, borderColor)));
-
-    _gl->enableVertexAttribArray(5);
-    _gl->vertexAttribPointer(
-        5,
-        4,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, localPosition)));
-
-    _gl->enableVertexAttribArray(6);
-    _gl->vertexAttribPointer(
-        6,
-        4,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, cornerRadii)));
-
-    _gl->enableVertexAttribArray(7);
-    _gl->vertexAttribPointer(
-        7,
-        4,
-        GL_FLOAT,
-        GL_FALSE,
-        stride,
-        reinterpret_cast<const void*>(offsetof(DrawVertex, borderWidth)));
+    bindUiVertexPointers(0);
 
     _gl->genVertexArrays(1, &_effectVertexArray);
     _gl->genBuffers(1, &_effectVertexBuffer);
@@ -871,6 +924,11 @@ bool OpenGLBackend::initializeResources() {
 void OpenGLBackend::releaseResources() {
     if (!_isInitialized || _gl == nullptr) {
         return;
+    }
+
+    if (!_ownedUserTextures.empty()) {
+        glDeleteTextures(static_cast<GLsizei>(_ownedUserTextures.size()), _ownedUserTextures.data());
+        _ownedUserTextures.clear();
     }
 
     for (OffscreenTarget& target : _layerPool) {
@@ -974,5 +1032,4 @@ void OpenGLBackend::syncFontAtlasTexture() {
 
     _uploadedAtlasRevision = atlas.revision();
 }
-
 }

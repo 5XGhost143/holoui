@@ -21,7 +21,6 @@
 #endif
 
 namespace holo::gl {
-
 using GLchar = char;
 using GLsizeiptr = std::ptrdiff_t;
 using GLintptr = std::ptrdiff_t;
@@ -127,5 +126,4 @@ struct OpenGLFunctions {
 
     bool load();
 };
-
 }

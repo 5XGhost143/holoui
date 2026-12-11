@@ -7,7 +7,6 @@
 #include <vector>
 
 namespace holo::testing {
-
 struct TestCase {
     std::string name;
     void (*run)();
@@ -32,7 +31,7 @@ inline void requireTrue(bool condition, const char* expression, const char* file
 }
 
 inline void requireNear(float actual, float expected, float epsilon, const char* file, int line) {
-    if (std::fabs(actual - expected) > epsilon) {
+    if (!(std::fabs(actual - expected) <= epsilon)) {
         throw std::runtime_error(
             std::string(file) + ":" + std::to_string(line) + " expected " +
             std::to_string(expected) + " got " + std::to_string(actual));
@@ -47,6 +46,9 @@ inline int runAll() {
         } catch (const std::exception& error) {
             std::cerr << "[FAIL] " << test.name << " - " << error.what() << "\n";
             failedCount += 1;
+        } catch (...) {
+            std::cerr << "[FAIL] " << test.name << " - unknown exception\n";
+            failedCount += 1;
         }
     }
 
@@ -58,7 +60,6 @@ inline int runAll() {
     std::cerr << "[FAIL] " << failedCount << " of " << registry().size() << " tests failed\n";
     return 1;
 }
-
 }
 
 #define HOLO_TEST(TestName) \

@@ -3,7 +3,6 @@
 #include <algorithm>
 
 namespace holo {
-
 struct CornerRadii {
     float topLeft = 0.0f;
     float topRight = 0.0f;
@@ -81,5 +80,4 @@ struct CornerRadii {
         return !(*this == other);
     }
 };
-
 }

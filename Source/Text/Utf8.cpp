@@ -1,11 +1,11 @@
 #include "Text/Utf8.h"
 
 namespace holo {
-
 namespace {
-
-constexpr uint32_t kReplacementCodepoint = 0xFFFD;
-
+constexpr uint32_t kReplacementCodepoint = 0xFFFDu;
+constexpr uint32_t kSurrogateStart = 0xD800u;
+constexpr uint32_t kSurrogateEnd = 0xDFFFu;
+constexpr uint32_t kMaxUnicodeCodepoint = 0x10FFFFu;
 }
 
 uint32_t Utf8::decodeNext(std::string_view text, size_t& cursor) {
@@ -50,7 +50,10 @@ uint32_t Utf8::decodeNext(std::string_view text, size_t& cursor) {
         const uint32_t codepoint = ((static_cast<uint32_t>(b0 & 0x0Fu) << 12u) |
             (static_cast<uint32_t>(b1 & 0x3Fu) << 6u) |
             static_cast<uint32_t>(b2 & 0x3Fu));
-        return codepoint >= 0x800u ? codepoint : kReplacementCodepoint;
+        if (codepoint < 0x800u || (codepoint >= kSurrogateStart && codepoint <= kSurrogateEnd)) {
+            return kReplacementCodepoint;
+        }
+        return codepoint;
     }
 
     if ((b0 & 0xF8u) == 0xF0u) {
@@ -70,7 +73,7 @@ uint32_t Utf8::decodeNext(std::string_view text, size_t& cursor) {
             (static_cast<uint32_t>(b1 & 0x3Fu) << 12u) |
             (static_cast<uint32_t>(b2 & 0x3Fu) << 6u) |
             static_cast<uint32_t>(b3 & 0x3Fu));
-        return (codepoint >= 0x10000u && codepoint <= 0x10FFFFu)
+        return (codepoint >= 0x10000u && codepoint <= kMaxUnicodeCodepoint)
             ? codepoint
             : kReplacementCodepoint;
     }
@@ -78,5 +81,4 @@ uint32_t Utf8::decodeNext(std::string_view text, size_t& cursor) {
     cursor += 1;
     return kReplacementCodepoint;
 }
-
 }

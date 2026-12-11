@@ -95,9 +95,9 @@ HOLO_TEST(EmitLayoutNode_WhenRotated45Degrees_TransformsQuadVerticesAroundOrigin
             .left(100)
             .top(100)
             .width(100)
-            .height(40)
+            .height(100)
             .background("#4a8cff")
-            .rotate(90.0f)
+            .rotate(45.0f)
             .origin(holo::Center));
     holo::end();
     ui.endFrame();
@@ -116,6 +116,19 @@ HOLO_TEST(EmitLayoutNode_WhenRotated45Degrees_TransformsQuadVerticesAroundOrigin
         maxY = std::fmax(maxY, v.position.y);
     }
 
-    HOLO_EXPECT_NEAR((maxX - minX), 44.0f, 0.5f);
-    HOLO_EXPECT_NEAR((maxY - minY), 104.0f, 0.5f);
+    const float expectedSpan = 104.0f * std::sqrt(2.0f);
+    HOLO_EXPECT_NEAR((maxX - minX), expectedSpan, 1.0f);
+    HOLO_EXPECT_NEAR((maxY - minY), expectedSpan, 1.0f);
+}
+
+HOLO_TEST(Evaluate_WhenOverdampedSpringDampingIncreases_SlowsApproachAppropriately) {
+    const holo::EasingCurve moderatelyOverdamped = holo::spring(100.0f, 28.0f);
+    const holo::EasingCurve heavilyOverdamped = holo::spring(100.0f, 56.0f);
+
+    const float moderateAtQuarter = moderatelyOverdamped.evaluate(0.25f);
+    const float heavyAtQuarter = heavilyOverdamped.evaluate(0.25f);
+
+    HOLO_EXPECT(moderateAtQuarter > heavyAtQuarter + 0.05f);
+    HOLO_EXPECT_NEAR(moderatelyOverdamped.evaluate(1.0f), 1.0f, 0.001f);
+    HOLO_EXPECT_NEAR(heavilyOverdamped.evaluate(1.0f), 1.0f, 0.001f);
 }

@@ -5,7 +5,6 @@
 #include "Geometry/Vec2.h"
 
 namespace holo {
-
 enum class PrimitiveMode : int {
     TexturedQuad = 0,
     RoundedSolid = 1,
@@ -29,5 +28,4 @@ struct DrawVertex {
     float mode = 0.0f;
     float gradientAngleRadians = 0.0f;
 };
-
 }

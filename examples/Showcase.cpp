@@ -1,5 +1,6 @@
 #include "Core/Holo.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -31,6 +32,9 @@
 #include <GL/gl.h>
 
 namespace {
+constexpr float kFixedDeltaTime = 1.0f / 60.0f;
+constexpr float kMinDeltaTime = 0.0001f;
+constexpr float kMaxDeltaTime = 0.1f;
 
 enum class ShowcaseBackend {
     OpenGL,
@@ -42,11 +46,13 @@ enum class ShowcaseBackend {
 struct ShowcaseState {
     int width = 1240;
     int height = 780;
+    bool isMinimized = false;
     float mouseX = 0.0f;
     float mouseY = 0.0f;
     bool mouseDown = false;
     bool running = true;
     float elapsedSeconds = 0.0f;
+    uint16_t pendingHighSurrogate = 0;
     holo::Context* ui = nullptr;
 
     bool darkMode = true;
@@ -74,6 +80,18 @@ struct ShowcaseState {
     double totalSeconds = 0.0;
     double buildSeconds = 0.0;
     Clock::time_point lastFrameMark = Clock::now();
+    Clock::time_point lastDeltaMark = Clock::now();
+
+    float nextDeltaTime() {
+        const Clock::time_point now = Clock::now();
+        if (isBenchmark || frameLimit > 0 || frameCounter == 0) {
+            lastDeltaMark = now;
+            return kFixedDeltaTime;
+        }
+        const float rawSeconds = std::chrono::duration<float>(now - lastDeltaMark).count();
+        lastDeltaMark = now;
+        return std::clamp(rawSeconds, kMinDeltaTime, kMaxDeltaTime);
+    }
 
     bool shouldMeasure() const {
         return isBenchmark && frameCounter >= kWarmupFrames;
@@ -138,16 +156,24 @@ std::vector<uint8_t> generateProceduralPreviewPixels(int width, int height) {
     return pixels;
 }
 
-void encodeUtf8(uint32_t cp, std::string& out) {
-    if (cp < 0x80u) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800u) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6u)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp < 0x10000u) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12u)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6u) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+void encodeUtf8(uint32_t codepoint, std::string& out) {
+    if (codepoint >= 0xD800u && codepoint <= 0xDFFFu) {
+        return;
+    }
+    if (codepoint < 0x80u) {
+        out.push_back(static_cast<char>(codepoint));
+    } else if (codepoint < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (codepoint >> 6u)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (codepoint >> 12u)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0x10FFFFu) {
+        out.push_back(static_cast<char>(0xF0u | (codepoint >> 18u)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 12u) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
     }
 }
 
@@ -199,8 +225,8 @@ void buildShowcaseFrame(holo::Context& ui, ShowcaseState& state, ShowcaseBackend
     holo::setVar("accent-hover", kAccentHovers[state.accentIndex % 3]);
 
     const ShowcaseState::Clock::time_point buildStart = ShowcaseState::Clock::now();
-    constexpr float kDt = 1.0f / 60.0f;
-    state.elapsedSeconds += kDt;
+    const float deltaTime = state.nextDeltaTime();
+    state.elapsedSeconds += deltaTime;
 
     ui.beginFrame(
         static_cast<float>(state.width),
@@ -208,7 +234,7 @@ void buildShowcaseFrame(holo::Context& ui, ShowcaseState& state, ShowcaseBackend
         state.mouseX,
         state.mouseY,
         state.mouseDown,
-        kDt);
+        deltaTime);
 
     drawAnimatedSceneBackdrop(ui, state);
 
@@ -506,14 +532,15 @@ holo::Key mapWin32Key(WPARAM key) {
 LRESULT CALLBACK showcaseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* state = reinterpret_cast<ShowcaseState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
-        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        const auto* createStruct = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(createStruct->lpCreateParams));
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
     if (state != nullptr) {
         switch (msg) {
         case WM_SIZE:
-            if (LOWORD(lParam) > 0 && HIWORD(lParam) > 0) {
+            state->isMinimized = (wParam == SIZE_MINIMIZED || LOWORD(lParam) == 0 || HIWORD(lParam) == 0);
+            if (!state->isMinimized) {
                 state->width = LOWORD(lParam);
                 state->height = HIWORD(lParam);
             }
@@ -530,6 +557,9 @@ LRESULT CALLBACK showcaseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             state->mouseDown = false;
             ReleaseCapture();
             return 0;
+        case WM_CAPTURECHANGED:
+            state->mouseDown = false;
+            return 0;
         case WM_MOUSEWHEEL:
             if (state->ui != nullptr) {
                 state->ui->addScroll(
@@ -540,7 +570,7 @@ LRESULT CALLBACK showcaseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_KEYDOWN:
             if (wParam == VK_ESCAPE) {
                 state->running = false;
-                PostQuitMessage(0);
+                DestroyWindow(hwnd);
                 return 0;
             }
             if (state->ui != nullptr) {
@@ -548,28 +578,58 @@ LRESULT CALLBACK showcaseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     (GetKeyState(VK_SHIFT) & 0x8000) != 0,
                     (GetKeyState(VK_CONTROL) & 0x8000) != 0,
                     (GetKeyState(VK_MENU) & 0x8000) != 0);
-                const holo::Key k = mapWin32Key(wParam);
-                if (k != holo::Key::None) {
-                    state->ui->setKey(k, true);
+                const holo::Key key = mapWin32Key(wParam);
+                if (key != holo::Key::None) {
+                    state->ui->setKey(key, true);
                 }
             }
             return 0;
         case WM_KEYUP:
             if (state->ui != nullptr) {
-                const holo::Key k = mapWin32Key(wParam);
-                if (k != holo::Key::None) {
-                    state->ui->setKey(k, false);
+                state->ui->setModifiers(
+                    (GetKeyState(VK_SHIFT) & 0x8000) != 0,
+                    (GetKeyState(VK_CONTROL) & 0x8000) != 0,
+                    (GetKeyState(VK_MENU) & 0x8000) != 0);
+                const holo::Key key = mapWin32Key(wParam);
+                if (key != holo::Key::None) {
+                    state->ui->setKey(key, false);
                 }
             }
             return 0;
-        case WM_CHAR:
-            if (state->ui != nullptr && wParam >= 32 && wParam != 127) {
+        case WM_CHAR: {
+            if (state->ui == nullptr) {
+                return 0;
+            }
+            const auto codeUnit = static_cast<uint16_t>(wParam);
+            if (codeUnit >= 0xD800u && codeUnit <= 0xDBFFu) {
+                state->pendingHighSurrogate = codeUnit;
+                return 0;
+            }
+            uint32_t codepoint = codeUnit;
+            if (codeUnit >= 0xDC00u && codeUnit <= 0xDFFFu) {
+                if (state->pendingHighSurrogate == 0) {
+                    return 0;
+                }
+                codepoint = 0x10000u +
+                    ((static_cast<uint32_t>(state->pendingHighSurrogate - 0xD800u) << 10u) |
+                        static_cast<uint32_t>(codeUnit - 0xDC00u));
+                state->pendingHighSurrogate = 0;
+            } else {
+                state->pendingHighSurrogate = 0;
+            }
+            if (codepoint >= 32u && codepoint != 127u) {
                 std::string utf8;
-                encodeUtf8(static_cast<uint32_t>(wParam), utf8);
-                state->ui->addTextInput(utf8);
+                encodeUtf8(codepoint, utf8);
+                if (!utf8.empty()) {
+                    state->ui->addTextInput(utf8);
+                }
             }
             return 0;
+        }
         case WM_CLOSE:
+            state->running = false;
+            DestroyWindow(hwnd);
+            return 0;
         case WM_DESTROY:
             state->running = false;
             PostQuitMessage(0);
@@ -582,13 +642,16 @@ LRESULT CALLBACK showcaseWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 }
 
 bool pumpWin32(ShowcaseState& state) {
-    MSG m{};
-    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-        if (m.message == WM_QUIT) {
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+        if (message.message == WM_QUIT) {
             state.running = false;
         }
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    if (state.running && state.isMinimized) {
+        Sleep(10);
     }
     return state.running;
 }
@@ -663,6 +726,9 @@ int runOpenGLWin32(HWND hwnd, ShowcaseState& state) {
 
             int frames = 0;
             while (pumpWin32(state)) {
+                if (state.isMinimized) {
+                    continue;
+                }
                 const holo::Color bg = ui.styleStore().resolveColorVar("bg");
                 glViewport(0, 0, state.width, state.height);
                 glClearColor(bg.r, bg.g, bg.b, 1.0f);
@@ -706,9 +772,23 @@ int runD3D11Win32(HWND hwnd, ShowcaseState& state) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDeviceAndSwapChain(
+    HRESULT createResult = D3D11CreateDeviceAndSwapChain(
+        nullptr,
+        D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        0,
+        &level,
+        1,
+        D3D11_SDK_VERSION,
+        &sd,
+        swapChain.GetAddressOf(),
+        device.GetAddressOf(),
+        nullptr,
+        ctx.GetAddressOf());
+    if (FAILED(createResult)) {
+        createResult = D3D11CreateDeviceAndSwapChain(
             nullptr,
-            D3D_DRIVER_TYPE_HARDWARE,
+            D3D_DRIVER_TYPE_WARP,
             nullptr,
             0,
             &level,
@@ -718,14 +798,18 @@ int runD3D11Win32(HWND hwnd, ShowcaseState& state) {
             swapChain.GetAddressOf(),
             device.GetAddressOf(),
             nullptr,
-            ctx.GetAddressOf()))) {
+            ctx.GetAddressOf());
+    }
+    if (FAILED(createResult)) {
         return 1;
     }
 
     ComPtr<ID3D11Texture2D> backBuf;
     ComPtr<ID3D11RenderTargetView> rtv;
-    swapChain->GetBuffer(0, IID_PPV_ARGS(backBuf.GetAddressOf()));
-    device->CreateRenderTargetView(backBuf.Get(), nullptr, rtv.GetAddressOf());
+    if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(backBuf.GetAddressOf()))) ||
+        FAILED(device->CreateRenderTargetView(backBuf.Get(), nullptr, rtv.GetAddressOf()))) {
+        return 1;
+    }
 
     holo::Context ui;
     state.ui = &ui;
@@ -738,21 +822,28 @@ int runD3D11Win32(HWND hwnd, ShowcaseState& state) {
     const auto previewPixels = generateProceduralPreviewPixels(128, 96);
     state.previewTexture = backend.createTextureRgba8(128, 96, previewPixels.data());
 
+    int exitCode = 0;
     int frames = 0;
     int cachedW = state.width;
     int cachedH = state.height;
     while (pumpWin32(state)) {
+        if (state.isMinimized) {
+            continue;
+        }
         if (state.width != cachedW || state.height != cachedH) {
             rtv.Reset();
             backBuf.Reset();
-            swapChain->ResizeBuffers(
-                0,
-                static_cast<UINT>(state.width),
-                static_cast<UINT>(state.height),
-                DXGI_FORMAT_UNKNOWN,
-                0);
-            swapChain->GetBuffer(0, IID_PPV_ARGS(backBuf.GetAddressOf()));
-            device->CreateRenderTargetView(backBuf.Get(), nullptr, rtv.GetAddressOf());
+            if (FAILED(swapChain->ResizeBuffers(
+                    0,
+                    static_cast<UINT>(state.width),
+                    static_cast<UINT>(state.height),
+                    DXGI_FORMAT_UNKNOWN,
+                    0)) ||
+                FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(backBuf.GetAddressOf()))) ||
+                FAILED(device->CreateRenderTargetView(backBuf.Get(), nullptr, rtv.GetAddressOf()))) {
+                exitCode = 1;
+                break;
+            }
             cachedW = state.width;
             cachedH = state.height;
         }
@@ -777,7 +868,50 @@ int runD3D11Win32(HWND hwnd, ShowcaseState& state) {
 
     backend.destroyTexture(state.previewTexture);
     state.ui = nullptr;
-    return 0;
+    return exitCode;
+}
+
+bool createShowcaseD3D12Device(IDXGIFactory4* factory, ComPtr<ID3D12Device>& outDevice) {
+    if (SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(outDevice.GetAddressOf())))) {
+        return true;
+    }
+    ComPtr<IDXGIAdapter> warpAdapter;
+    if (FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(warpAdapter.GetAddressOf())))) {
+        return false;
+    }
+    return SUCCEEDED(
+        D3D12CreateDevice(warpAdapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(outDevice.GetAddressOf())));
+}
+
+bool acquireShowcaseD3D12Buffers(
+    IDXGISwapChain3* swapChain,
+    ID3D12Device* device,
+    ID3D12DescriptorHeap* rtvHeap,
+    UINT rtvStride,
+    ComPtr<ID3D12Resource> (&buffers)[2]) {
+    for (UINT i = 0; i < 2; i++) {
+        buffers[i].Reset();
+        if (FAILED(swapChain->GetBuffer(i, IID_PPV_ARGS(buffers[i].GetAddressOf())))) {
+            return false;
+        }
+        D3D12_CPU_DESCRIPTOR_HANDLE handle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr += static_cast<SIZE_T>(i) * rtvStride;
+        device->CreateRenderTargetView(buffers[i].Get(), nullptr, handle);
+    }
+    return true;
+}
+
+void waitShowcaseD3D12Queue(
+    ID3D12CommandQueue* queue,
+    ID3D12Fence* fence,
+    HANDLE fenceEvent,
+    uint64_t& fenceVal) {
+    fenceVal += 1;
+    queue->Signal(fence, fenceVal);
+    if (fence->GetCompletedValue() < fenceVal) {
+        fence->SetEventOnCompletion(fenceVal, fenceEvent);
+        WaitForSingleObject(fenceEvent, INFINITE);
+    }
 }
 
 int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
@@ -786,14 +920,16 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
         return 1;
     }
     ComPtr<ID3D12Device> device;
-    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf())))) {
+    if (!createShowcaseD3D12Device(factory.Get(), device)) {
         return 1;
     }
 
     D3D12_COMMAND_QUEUE_DESC qd{};
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     ComPtr<ID3D12CommandQueue> queue;
-    device->CreateCommandQueue(&qd, IID_PPV_ARGS(queue.GetAddressOf()));
+    if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(queue.GetAddressOf())))) {
+        return 1;
+    }
 
     DXGI_SWAP_CHAIN_DESC1 sd{};
     sd.BufferCount = 2;
@@ -805,48 +941,52 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
     sd.SampleDesc.Count = 1;
 
     ComPtr<IDXGISwapChain1> sc1;
+    ComPtr<IDXGISwapChain3> swapChain;
     if (FAILED(factory->CreateSwapChainForHwnd(
             queue.Get(),
             hwnd,
             &sd,
             nullptr,
             nullptr,
-            sc1.GetAddressOf()))) {
+            sc1.GetAddressOf())) ||
+        FAILED(sc1.As(&swapChain))) {
         return 1;
     }
-    ComPtr<IDXGISwapChain3> swapChain;
-    sc1.As(&swapChain);
 
     D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
     rtvDesc.NumDescriptors = 2;
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
-    device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(rtvHeap.GetAddressOf()));
+    if (FAILED(device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(rtvHeap.GetAddressOf())))) {
+        return 1;
+    }
     const UINT rtvStride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     ComPtr<ID3D12Resource> buffers[2];
-    for (UINT i = 0; i < 2; i++) {
-        swapChain->GetBuffer(i, IID_PPV_ARGS(buffers[i].GetAddressOf()));
-        D3D12_CPU_DESCRIPTOR_HANDLE h = rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        h.ptr += static_cast<SIZE_T>(i) * rtvStride;
-        device->CreateRenderTargetView(buffers[i].Get(), nullptr, h);
+    if (!acquireShowcaseD3D12Buffers(swapChain.Get(), device.Get(), rtvHeap.Get(), rtvStride, buffers)) {
+        return 1;
     }
 
     ComPtr<ID3D12CommandAllocator> alloc;
-    device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(alloc.GetAddressOf()));
     ComPtr<ID3D12GraphicsCommandList> cmd;
-    device->CreateCommandList(
-        0,
-        D3D12_COMMAND_LIST_TYPE_DIRECT,
-        alloc.Get(),
-        nullptr,
-        IID_PPV_ARGS(cmd.GetAddressOf()));
-    cmd->Close();
-
     ComPtr<ID3D12Fence> fence;
-    device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf()));
+    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(alloc.GetAddressOf()))) ||
+        FAILED(device->CreateCommandList(
+            0,
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            alloc.Get(),
+            nullptr,
+            IID_PPV_ARGS(cmd.GetAddressOf()))) ||
+        FAILED(cmd->Close()) ||
+        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())))) {
+        return 1;
+    }
+
     uint64_t fenceVal = 0;
     HANDLE fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (fenceEvent == nullptr) {
+        return 1;
+    }
 
     holo::Context ui;
     state.ui = &ui;
@@ -860,8 +1000,32 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
     const auto previewPixels = generateProceduralPreviewPixels(128, 96);
     state.previewTexture = backend.createTextureRgba8(128, 96, previewPixels.data());
 
+    int exitCode = 0;
     int frames = 0;
+    int cachedW = state.width;
+    int cachedH = state.height;
     while (pumpWin32(state)) {
+        if (state.isMinimized) {
+            continue;
+        }
+        if (state.width != cachedW || state.height != cachedH) {
+            waitShowcaseD3D12Queue(queue.Get(), fence.Get(), fenceEvent, fenceVal);
+            buffers[0].Reset();
+            buffers[1].Reset();
+            if (FAILED(swapChain->ResizeBuffers(
+                    2,
+                    static_cast<UINT>(state.width),
+                    static_cast<UINT>(state.height),
+                    DXGI_FORMAT_R8G8B8A8_UNORM,
+                    0)) ||
+                !acquireShowcaseD3D12Buffers(swapChain.Get(), device.Get(), rtvHeap.Get(), rtvStride, buffers)) {
+                exitCode = 1;
+                break;
+            }
+            cachedW = state.width;
+            cachedH = state.height;
+        }
+
         const UINT idx = swapChain->GetCurrentBackBufferIndex();
         alloc->Reset();
         cmd->Reset(alloc.Get(), nullptr);
@@ -895,12 +1059,7 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
         queue->ExecuteCommandLists(1, lists);
         swapChain->Present(state.isBenchmark ? 0 : 1, 0);
 
-        fenceVal += 1;
-        queue->Signal(fence.Get(), fenceVal);
-        if (fence->GetCompletedValue() < fenceVal) {
-            fence->SetEventOnCompletion(fenceVal, fenceEvent);
-            WaitForSingleObject(fenceEvent, INFINITE);
-        }
+        waitShowcaseD3D12Queue(queue.Get(), fence.Get(), fenceEvent, fenceVal);
 
         state.markFrameEnd();
 
@@ -910,13 +1069,21 @@ int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
         }
     }
 
+    waitShowcaseD3D12Queue(queue.Get(), fence.Get(), fenceEvent, fenceVal);
     backend.destroyTexture(state.previewTexture);
     CloseHandle(fenceEvent);
     state.ui = nullptr;
-    return 0;
+    return exitCode;
 }
 
 #endif
+
+struct ShowcaseVulkanSwapchain {
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkExtent2D extent{};
+    std::vector<VkImageView> views;
+    std::vector<VkFramebuffer> framebuffers;
+};
 
 VkPresentModeKHR pickBenchmarkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR surface) {
     uint32_t count = 0;
@@ -929,6 +1096,141 @@ VkPresentModeKHR pickBenchmarkPresentMode(VkPhysicalDevice physical, VkSurfaceKH
         }
     }
     return VK_PRESENT_MODE_FIFO_KHR;
+}
+
+VkSurfaceFormatKHR chooseShowcaseSurfaceFormat(VkPhysicalDevice physical, VkSurfaceKHR surface) {
+    uint32_t formatCount = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, &formatCount, nullptr);
+    if (formatCount == 0) {
+        return {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    }
+    std::vector<VkSurfaceFormatKHR> formats(formatCount);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, &formatCount, formats.data());
+    if (formats[0].format == VK_FORMAT_UNDEFINED) {
+        return {VK_FORMAT_B8G8R8A8_UNORM, formats[0].colorSpace};
+    }
+    for (const VkSurfaceFormatKHR& candidate : formats) {
+        if (candidate.format == VK_FORMAT_B8G8R8A8_UNORM || candidate.format == VK_FORMAT_R8G8B8A8_UNORM) {
+            return candidate;
+        }
+    }
+    return formats[0];
+}
+
+void destroyShowcaseSwapchain(VkDevice device, ShowcaseVulkanSwapchain& swapState) {
+    for (VkFramebuffer framebuffer : swapState.framebuffers) {
+        if (framebuffer != VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(device, framebuffer, nullptr);
+        }
+    }
+    swapState.framebuffers.clear();
+    for (VkImageView view : swapState.views) {
+        if (view != VK_NULL_HANDLE) {
+            vkDestroyImageView(device, view, nullptr);
+        }
+    }
+    swapState.views.clear();
+    if (swapState.swapchain != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(device, swapState.swapchain, nullptr);
+        swapState.swapchain = VK_NULL_HANDLE;
+    }
+}
+
+bool recreateShowcaseSwapchain(
+    VkPhysicalDevice physical,
+    VkDevice device,
+    VkSurfaceKHR surface,
+    VkSurfaceFormatKHR surfaceFormat,
+    VkRenderPass renderPass,
+    ShowcaseState& state,
+    ShowcaseVulkanSwapchain& swapState) {
+    vkDeviceWaitIdle(device);
+
+    VkSurfaceCapabilitiesKHR caps{};
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkExtent2D extent = caps.currentExtent;
+    if (extent.width == UINT32_MAX || extent.width == 0 || extent.height == 0) {
+        extent.width = static_cast<uint32_t>(std::max(1, state.width));
+        extent.height = static_cast<uint32_t>(std::max(1, state.height));
+    }
+    extent.width = std::clamp(extent.width, caps.minImageExtent.width, caps.maxImageExtent.width);
+    extent.height = std::clamp(extent.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+    if (extent.width == 0 || extent.height == 0) {
+        return false;
+    }
+
+    uint32_t minImageCount = std::max(caps.minImageCount, 2u);
+    if (caps.maxImageCount > 0 && minImageCount > caps.maxImageCount) {
+        minImageCount = caps.maxImageCount;
+    }
+
+    destroyShowcaseSwapchain(device, swapState);
+
+    VkSwapchainCreateInfoKHR sci{};
+    sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    sci.surface = surface;
+    sci.minImageCount = minImageCount;
+    sci.imageFormat = surfaceFormat.format;
+    sci.imageColorSpace = surfaceFormat.colorSpace;
+    sci.imageExtent = extent;
+    sci.imageArrayLayers = 1;
+    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    sci.preTransform = caps.currentTransform;
+    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sci.presentMode = state.isBenchmark ? pickBenchmarkPresentMode(physical, surface) : VK_PRESENT_MODE_FIFO_KHR;
+    sci.clipped = VK_TRUE;
+
+    if (vkCreateSwapchainKHR(device, &sci, nullptr, &swapState.swapchain) != VK_SUCCESS) {
+        return false;
+    }
+
+    uint32_t imgCount = 0;
+    vkGetSwapchainImagesKHR(device, swapState.swapchain, &imgCount, nullptr);
+    if (imgCount == 0) {
+        destroyShowcaseSwapchain(device, swapState);
+        return false;
+    }
+    std::vector<VkImage> imgs(imgCount);
+    vkGetSwapchainImagesKHR(device, swapState.swapchain, &imgCount, imgs.data());
+
+    swapState.extent = extent;
+    swapState.views.resize(imgCount, VK_NULL_HANDLE);
+    swapState.framebuffers.resize(imgCount, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < imgCount; i++) {
+        VkImageViewCreateInfo vi{};
+        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vi.image = imgs[i];
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = surfaceFormat.format;
+        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        vi.subresourceRange.levelCount = 1;
+        vi.subresourceRange.layerCount = 1;
+        if (vkCreateImageView(device, &vi, nullptr, &swapState.views[i]) != VK_SUCCESS) {
+            destroyShowcaseSwapchain(device, swapState);
+            return false;
+        }
+
+        VkFramebufferCreateInfo fbi{};
+        fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbi.renderPass = renderPass;
+        fbi.attachmentCount = 1;
+        fbi.pAttachments = &swapState.views[i];
+        fbi.width = extent.width;
+        fbi.height = extent.height;
+        fbi.layers = 1;
+        if (vkCreateFramebuffer(device, &fbi, nullptr, &swapState.framebuffers[i]) != VK_SUCCESS) {
+            destroyShowcaseSwapchain(device, swapState);
+            return false;
+        }
+    }
+
+    state.width = static_cast<int>(extent.width);
+    state.height = static_cast<int>(extent.height);
+    return true;
 }
 
 int runVulkanShowcase(
@@ -986,41 +1288,7 @@ int runVulkanShowcase(
     VkQueue queue = VK_NULL_HANDLE;
     vkGetDeviceQueue(device, qFamily, 0, &queue);
 
-    VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &caps);
-    uint32_t fmtCount = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmtCount, nullptr);
-    std::vector<VkSurfaceFormatKHR> fmts(fmtCount);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmtCount, fmts.data());
-    const VkSurfaceFormatKHR fmt = fmts[0];
-
-    VkExtent2D extent = caps.currentExtent;
-    if (extent.width == UINT32_MAX || extent.width == 0) {
-        extent = {static_cast<uint32_t>(state.width), static_cast<uint32_t>(state.height)};
-    }
-    state.width = static_cast<int>(extent.width);
-    state.height = static_cast<int>(extent.height);
-
-    VkSwapchainCreateInfoKHR sci{};
-    sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    sci.surface = surface;
-    sci.minImageCount = caps.minImageCount > 1 ? caps.minImageCount : 2;
-    sci.imageFormat = fmt.format;
-    sci.imageColorSpace = fmt.colorSpace;
-    sci.imageExtent = extent;
-    sci.imageArrayLayers = 1;
-    sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform = caps.currentTransform;
-    sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sci.presentMode = state.isBenchmark ? pickBenchmarkPresentMode(phys, surface) : VK_PRESENT_MODE_FIFO_KHR;
-    sci.clipped = VK_TRUE;
-
-    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-    if (vkCreateSwapchainKHR(device, &sci, nullptr, &swapchain) != VK_SUCCESS) {
-        vkDestroyDevice(device, nullptr);
-        return 1;
-    }
+    const VkSurfaceFormatKHR fmt = chooseShowcaseSurfaceFormat(phys, surface);
 
     VkAttachmentDescription att{};
     att.format = fmt.format;
@@ -1045,35 +1313,16 @@ int runVulkanShowcase(
     rpi.subpassCount = 1;
     rpi.pSubpasses = &sub;
     VkRenderPass renderPass = VK_NULL_HANDLE;
-    vkCreateRenderPass(device, &rpi, nullptr, &renderPass);
+    if (vkCreateRenderPass(device, &rpi, nullptr, &renderPass) != VK_SUCCESS) {
+        vkDestroyDevice(device, nullptr);
+        return 1;
+    }
 
-    uint32_t imgCount = 0;
-    vkGetSwapchainImagesKHR(device, swapchain, &imgCount, nullptr);
-    std::vector<VkImage> imgs(imgCount);
-    vkGetSwapchainImagesKHR(device, swapchain, &imgCount, imgs.data());
-
-    std::vector<VkImageView> views(imgCount);
-    std::vector<VkFramebuffer> fbs(imgCount);
-    for (uint32_t i = 0; i < imgCount; i++) {
-        VkImageViewCreateInfo vi{};
-        vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        vi.image = imgs[i];
-        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = fmt.format;
-        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        vi.subresourceRange.levelCount = 1;
-        vi.subresourceRange.layerCount = 1;
-        vkCreateImageView(device, &vi, nullptr, &views[i]);
-
-        VkFramebufferCreateInfo fbi{};
-        fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-        fbi.renderPass = renderPass;
-        fbi.attachmentCount = 1;
-        fbi.pAttachments = &views[i];
-        fbi.width = extent.width;
-        fbi.height = extent.height;
-        fbi.layers = 1;
-        vkCreateFramebuffer(device, &fbi, nullptr, &fbs[i]);
+    ShowcaseVulkanSwapchain swapState;
+    if (!recreateShowcaseSwapchain(phys, device, surface, fmt, renderPass, state, swapState)) {
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
     }
 
     VkCommandPoolCreateInfo cpi{};
@@ -1081,7 +1330,12 @@ int runVulkanShowcase(
     cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpi.queueFamilyIndex = qFamily;
     VkCommandPool cmdPool = VK_NULL_HANDLE;
-    vkCreateCommandPool(device, &cpi, nullptr, &cmdPool);
+    if (vkCreateCommandPool(device, &cpi, nullptr, &cmdPool) != VK_SUCCESS) {
+        destroyShowcaseSwapchain(device, swapState);
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
+    }
 
     VkCommandBufferAllocateInfo cba{};
     cba.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -1089,13 +1343,31 @@ int runVulkanShowcase(
     cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cba.commandBufferCount = 1;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    vkAllocateCommandBuffers(device, &cba, &cmd);
+    if (vkAllocateCommandBuffers(device, &cba, &cmd) != VK_SUCCESS) {
+        vkDestroyCommandPool(device, cmdPool, nullptr);
+        destroyShowcaseSwapchain(device, swapState);
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
+    }
 
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
     VkSemaphore acquireSem = VK_NULL_HANDLE;
     VkSemaphore renderSem = VK_NULL_HANDLE;
-    vkCreateSemaphore(device, &si, nullptr, &acquireSem);
-    vkCreateSemaphore(device, &si, nullptr, &renderSem);
+    if (vkCreateSemaphore(device, &si, nullptr, &acquireSem) != VK_SUCCESS ||
+        vkCreateSemaphore(device, &si, nullptr, &renderSem) != VK_SUCCESS) {
+        if (acquireSem != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, acquireSem, nullptr);
+        }
+        if (renderSem != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device, renderSem, nullptr);
+        }
+        vkDestroyCommandPool(device, cmdPool, nullptr);
+        destroyShowcaseSwapchain(device, swapState);
+        vkDestroyRenderPass(device, renderPass, nullptr);
+        vkDestroyDevice(device, nullptr);
+        return 1;
+    }
 
     int code = 0;
     {
@@ -1110,14 +1382,34 @@ int runVulkanShowcase(
 
             int frames = 0;
             while (pumpFn(state, platformPtr)) {
+                if (state.isMinimized || state.width <= 0 || state.height <= 0) {
+                    continue;
+                }
+                if (static_cast<uint32_t>(state.width) != swapState.extent.width ||
+                    static_cast<uint32_t>(state.height) != swapState.extent.height) {
+                    if (!recreateShowcaseSwapchain(phys, device, surface, fmt, renderPass, state, swapState)) {
+                        code = 1;
+                        break;
+                    }
+                }
+
                 uint32_t imgIdx = 0;
-                if (vkAcquireNextImageKHR(
-                        device,
-                        swapchain,
-                        UINT64_MAX,
-                        acquireSem,
-                        VK_NULL_HANDLE,
-                        &imgIdx) != VK_SUCCESS) {
+                const VkResult acquireResult = vkAcquireNextImageKHR(
+                    device,
+                    swapState.swapchain,
+                    UINT64_MAX,
+                    acquireSem,
+                    VK_NULL_HANDLE,
+                    &imgIdx);
+                if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR) {
+                    if (!recreateShowcaseSwapchain(phys, device, surface, fmt, renderPass, state, swapState)) {
+                        code = 1;
+                        break;
+                    }
+                    continue;
+                }
+                if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR) {
+                    code = 1;
                     break;
                 }
 
@@ -1138,8 +1430,8 @@ int runVulkanShowcase(
                 VkRenderPassBeginInfo rpb{};
                 rpb.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
                 rpb.renderPass = renderPass;
-                rpb.framebuffer = fbs[imgIdx];
-                rpb.renderArea.extent = extent;
+                rpb.framebuffer = swapState.framebuffers[imgIdx];
+                rpb.renderArea.extent = swapState.extent;
                 rpb.clearValueCount = 1;
                 rpb.pClearValues = &clearVal;
 
@@ -1165,10 +1457,19 @@ int runVulkanShowcase(
                 pres.waitSemaphoreCount = 1;
                 pres.pWaitSemaphores = &renderSem;
                 pres.swapchainCount = 1;
-                pres.pSwapchains = &swapchain;
+                pres.pSwapchains = &swapState.swapchain;
                 pres.pImageIndices = &imgIdx;
-                vkQueuePresentKHR(queue, &pres);
+                const VkResult presentResult = vkQueuePresentKHR(queue, &pres);
                 vkQueueWaitIdle(queue);
+                if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR) {
+                    if (!recreateShowcaseSwapchain(phys, device, surface, fmt, renderPass, state, swapState)) {
+                        code = 1;
+                        break;
+                    }
+                } else if (presentResult != VK_SUCCESS) {
+                    code = 1;
+                    break;
+                }
 
                 state.markFrameEnd();
 
@@ -1186,12 +1487,8 @@ int runVulkanShowcase(
     vkDestroySemaphore(device, renderSem, nullptr);
     vkDestroySemaphore(device, acquireSem, nullptr);
     vkDestroyCommandPool(device, cmdPool, nullptr);
-    for (uint32_t i = 0; i < imgCount; i++) {
-        vkDestroyFramebuffer(device, fbs[i], nullptr);
-        vkDestroyImageView(device, views[i], nullptr);
-    }
+    destroyShowcaseSwapchain(device, swapState);
     vkDestroyRenderPass(device, renderPass, nullptr);
-    vkDestroySwapchainKHR(device, swapchain, nullptr);
     vkDestroyDevice(device, nullptr);
     return code;
 }
@@ -1234,6 +1531,7 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
         instance,
         &state);
     if (hwnd == nullptr) {
+        UnregisterClassW(wc.lpszClassName, instance);
         return 1;
     }
     ShowWindow(hwnd, smokeTest ? SW_HIDE : SW_SHOW);
@@ -1280,7 +1578,9 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
     }
 
     state.printBenchmark(backendName(backend));
-    DestroyWindow(hwnd);
+    if (IsWindow(hwnd)) {
+        DestroyWindow(hwnd);
+    }
     UnregisterClassW(wc.lpszClassName, instance);
     return code;
 }
@@ -1293,6 +1593,37 @@ using GlxCreateContextAttribsArbFn = GLXContext (*)(
     GLXContext,
     Bool,
     const int*);
+using GlxSwapIntervalExtFn = void (*)(Display*, GLXDrawable, int);
+using GlxSwapIntervalMesaFn = int (*)(unsigned int);
+using GlxSwapIntervalSgiFn = int (*)(int);
+
+constexpr int kGlxContextMajorVersionArb = 0x2091;
+constexpr int kGlxContextMinorVersionArb = 0x2092;
+constexpr int kGlxContextProfileMaskArb = 0x9126;
+constexpr int kGlxContextCoreProfileBitArb = 0x00000001;
+
+void disableGlxVsync(Display* display, GLXDrawable drawable, bool isEnabled) {
+    if (!isEnabled) {
+        return;
+    }
+    const auto swapExt = reinterpret_cast<GlxSwapIntervalExtFn>(
+        glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXSwapIntervalEXT")));
+    if (swapExt != nullptr) {
+        swapExt(display, drawable, 0);
+        return;
+    }
+    const auto swapMesa = reinterpret_cast<GlxSwapIntervalMesaFn>(
+        glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXSwapIntervalMESA")));
+    if (swapMesa != nullptr) {
+        swapMesa(0);
+        return;
+    }
+    const auto swapSgi = reinterpret_cast<GlxSwapIntervalSgiFn>(
+        glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXSwapIntervalSGI")));
+    if (swapSgi != nullptr) {
+        swapSgi(0);
+    }
+}
 
 struct X11Ctx {
     Display* display = nullptr;
@@ -1336,8 +1667,11 @@ bool pumpX11(ShowcaseState& state, void* raw) {
         XEvent ev{};
         XNextEvent(env->display, &ev);
         if (ev.type == ConfigureNotify) {
-            state.width = ev.xconfigure.width;
-            state.height = ev.xconfigure.height;
+            state.isMinimized = (ev.xconfigure.width <= 0 || ev.xconfigure.height <= 0);
+            if (!state.isMinimized) {
+                state.width = ev.xconfigure.width;
+                state.height = ev.xconfigure.height;
+            }
         } else if (ev.type == MotionNotify) {
             state.mouseX = static_cast<float>(ev.xmotion.x);
             state.mouseY = static_cast<float>(ev.xmotion.y);
@@ -1372,6 +1706,10 @@ bool pumpX11(ShowcaseState& state, void* raw) {
                 }
             }
         } else if (ev.type == KeyRelease && state.ui != nullptr) {
+            state.ui->setModifiers(
+                (ev.xkey.state & ShiftMask) != 0,
+                (ev.xkey.state & ControlMask) != 0,
+                (ev.xkey.state & Mod1Mask) != 0);
             const holo::Key k = mapX11Key(XLookupKeysym(&ev.xkey, 0));
             if (k != holo::Key::None) {
                 state.ui->setKey(k, false);
@@ -1476,6 +1814,10 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
     XFree(cfgs);
 
     XVisualInfo* vi = glXGetVisualFromFBConfig(dpy, cfg);
+    if (vi == nullptr) {
+        XCloseDisplay(dpy);
+        return 1;
+    }
     Colormap cmap = XCreateColormap(dpy, RootWindow(dpy, vi->screen), vi->visual, AllocNone);
     XSetWindowAttributes swa{};
     swa.colormap = cmap;
@@ -1505,14 +1847,27 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
         glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXCreateContextAttribsARB")));
     GLXContext glCtx = nullptr;
     if (createArb != nullptr) {
-        const int ca[] = {0x2091, 3, 0x2092, 3, 0x9126, 1, None};
+        const int ca[] = {
+            kGlxContextMajorVersionArb, 3,
+            kGlxContextMinorVersionArb, 3,
+            kGlxContextProfileMaskArb, kGlxContextCoreProfileBitArb,
+            None
+        };
         glCtx = createArb(dpy, cfg, nullptr, True, ca);
     }
     if (glCtx == nullptr) {
         glCtx = glXCreateNewContext(dpy, cfg, GLX_RGBA_TYPE, nullptr, True);
     }
     XFree(vi);
-    glXMakeCurrent(dpy, win, glCtx);
+    if (glCtx == nullptr || !glXMakeCurrent(dpy, win, glCtx)) {
+        if (glCtx != nullptr) {
+            glXDestroyContext(dpy, glCtx);
+        }
+        XDestroyWindow(dpy, win);
+        XFreeColormap(dpy, cmap);
+        XCloseDisplay(dpy);
+        return 1;
+    }
 
     X11Ctx env{dpy, wmDel};
     int code = 0;
@@ -1523,10 +1878,14 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
         if (!backend.isValid()) {
             code = 1;
         } else {
+            disableGlxVsync(dpy, win, state.isBenchmark);
             const auto previewPixels = generateProceduralPreviewPixels(128, 96);
             state.previewTexture = backend.createTextureRgba8(128, 96, previewPixels.data());
             int frames = 0;
             while (pumpX11(state, &env)) {
+                if (state.isMinimized) {
+                    continue;
+                }
                 const holo::Color bg = ui.styleStore().resolveColorVar("bg");
                 glViewport(0, 0, state.width, state.height);
                 glClearColor(bg.r, bg.g, bg.b, 1.0f);
@@ -1555,7 +1914,6 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
 }
 
 #endif
-
 }
 
 int main(int argc, char** argv) {

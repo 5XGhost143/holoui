@@ -3,7 +3,6 @@
 #include "Style/LayoutTypes.h"
 
 namespace holo {
-
 struct EasingCurve {
     EasingKind kind = EasingKind::Ease;
     float p1 = 0.25f;
@@ -26,5 +25,4 @@ struct EasingCurve {
 
 EasingCurve cubicBezier(float x1, float y1, float x2, float y2);
 EasingCurve spring(float stiffness = 180.0f, float damping = 18.0f);
-
 }

@@ -20,6 +20,8 @@
 #include <vector>
 
 namespace holo {
+inline constexpr float kDefaultFrameDeltaSeconds = 1.0f / 60.0f;
+inline constexpr float kDefaultRootFontSize = 16.0f;
 
 struct WidgetInteraction {
     uint64_t id = 0;
@@ -35,8 +37,10 @@ struct WidgetInteraction {
 
 struct TextEditState {
     size_t caretByte = 0;
+    float scrollX = 0.0f;
     bool selectAll = false;
     bool wasFocused = false;
+    uint64_t lastSeenFrame = 0;
 };
 
 class Context {
@@ -55,7 +59,7 @@ public:
         float mouseX,
         float mouseY,
         bool mouseDown,
-        float deltaSeconds = 1.0f / 60.0f);
+        float deltaSeconds = kDefaultFrameDeltaSeconds);
     void endFrame();
 
     void setMouseButton(MouseButton button, bool isDown);
@@ -123,12 +127,22 @@ private:
     struct ScrollRuntimeState {
         Vec2 current;
         Vec2 target;
+        uint64_t lastSeenFrame = 0;
     };
 
     struct CachedNodeBounds {
         Rect borderBox;
         Rect clipBox;
         bool hasClip = false;
+        uint32_t enterOrder = 0;
+        uint32_t exitOrder = 0;
+    };
+
+    struct HitOccluder {
+        Rect borderBox;
+        Rect clipBox;
+        bool hasClip = false;
+        uint32_t enterOrder = 0;
     };
 
     struct ContainerStackEntry {
@@ -139,7 +153,10 @@ private:
 
     void finalizeLayoutAndEmit();
     void propagateParentInteractionStates();
+    void collectPaintOrder(NodeId id, std::vector<NodeId>& outOrder) const;
+    Rect computeSubtreeBounds(NodeId id) const;
     void emitLayoutNode(NodeId id);
+    void pruneRetainedStates();
 
     InputState _input;
     DrawList _drawList;
@@ -151,6 +168,7 @@ private:
     std::unordered_map<uint64_t, ScrollRuntimeState> _scrollStates;
     std::unordered_map<uint64_t, CachedNodeBounds> _previousBounds;
     std::unordered_map<uint64_t, TextEditState> _textEditStates;
+    std::vector<HitOccluder> _previousOccluders;
     std::vector<ContainerStackEntry> _containerStack;
     std::vector<uint64_t> _focusOrder;
     std::vector<uint64_t> _previousFocusOrder;
@@ -158,14 +176,16 @@ private:
     uint64_t _hoveredId = 0;
     uint64_t _activeId = 0;
     uint64_t _focusedId = 0;
+    uint32_t _paintOrderCounter = 0;
+    uint32_t _topmostOccluderAtMouse = 0;
     bool _focusVisible = false;
     bool _clickedFocusThisFrame = false;
     uint32_t _rootChildCounter = 0;
     CursorKind _activeCursor = CursorKind::Default;
 
     Vec2 _viewportSize;
-    float _rootFontSize = 16.0f;
-    float _deltaTime = 1.0f / 60.0f;
+    float _rootFontSize = kDefaultRootFontSize;
+    float _deltaTime = kDefaultFrameDeltaSeconds;
     uint64_t _frameIndex = 0;
     bool _isInsideFrame = false;
 };
@@ -181,5 +201,4 @@ void setVar(std::string_view name, const char* hexColor);
 void setVar(std::string_view name, const Length& lengthValue);
 void setVar(std::string_view name, float pixels);
 void setVar(std::string_view name, int pixels);
-
 }

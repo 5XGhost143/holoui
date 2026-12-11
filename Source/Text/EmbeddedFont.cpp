@@ -5,9 +5,7 @@
 #include <cstddef>
 
 namespace holo {
-
 namespace {
-
 constexpr uint16_t kUnitsPerEm = 1000;
 constexpr int16_t kAscent = 800;
 constexpr int16_t kDescent = -200;
@@ -378,12 +376,10 @@ std::vector<uint8_t> buildEmbeddedTrueTypeFont() {
 
     return ttf;
 }
-
 }
 
 const std::vector<uint8_t>& EmbeddedFont::defaultTrueTypeBytes() {
     static const std::vector<uint8_t> bytes = buildEmbeddedTrueTypeFont();
     return bytes;
 }
-
 }

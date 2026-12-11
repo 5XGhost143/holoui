@@ -55,3 +55,30 @@ HOLO_TEST(AddStyledBox_WhenOuterShadowFillBorderAndInsetShadowPresent_BatchesAll
     HOLO_EXPECT(list.indices().size() == 18);
     HOLO_EXPECT(list.commands().size() == 1);
 }
+
+HOLO_TEST(RescaleTextureUvs_WhenMatchingTextureGrows_ScalesOnlyMatchingVertices) {
+    holo::DrawList list;
+    list.setViewportBounds(holo::Rect(0.0f, 0.0f, 400.0f, 300.0f));
+
+    constexpr holo::TextureId kAtlasTex = 42u;
+    constexpr holo::TextureId kOtherTex = 99u;
+    list.addTexturedRect(
+        holo::Rect(10.0f, 10.0f, 20.0f, 20.0f),
+        holo::Vec2(0.0f, 0.0f),
+        holo::Vec2(0.5f, 0.8f),
+        holo::rgb(255, 255, 255),
+        kAtlasTex);
+    list.addTexturedRect(
+        holo::Rect(40.0f, 10.0f, 20.0f, 20.0f),
+        holo::Vec2(0.0f, 0.0f),
+        holo::Vec2(1.0f, 1.0f),
+        holo::rgb(255, 255, 255),
+        kOtherTex);
+
+    list.rescaleTextureUvs(kAtlasTex, 0.5f, 0.25f);
+
+    HOLO_EXPECT_NEAR(list.vertices()[2].uv.x, 0.25f, 0.001f);
+    HOLO_EXPECT_NEAR(list.vertices()[2].uv.y, 0.20f, 0.001f);
+    HOLO_EXPECT_NEAR(list.vertices()[6].uv.x, 1.0f, 0.001f);
+    HOLO_EXPECT_NEAR(list.vertices()[6].uv.y, 1.0f, 0.001f);
+}

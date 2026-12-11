@@ -17,7 +17,6 @@
 #include <vector>
 
 namespace holo {
-
 class D3D11Backend {
 public:
     D3D11Backend(Context& context, ID3D11Device* device, ID3D11DeviceContext* deviceContext = nullptr);
@@ -36,6 +35,8 @@ public:
     void destroyTexture(TextureId textureId);
 
 private:
+    static constexpr size_t kInvalidSlot = static_cast<size_t>(-1);
+
     struct RenderTargetSlot {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
@@ -69,7 +70,8 @@ private:
         int viewportWidth,
         int viewportHeight,
         ID3D11RenderTargetView* activeRtv,
-        ID3D11DepthStencilView* activeDsv);
+        ID3D11DepthStencilView* activeDsv,
+        bool isRootTarget);
     void drawEffectQuad(
         ID3D11DeviceContext* ctx,
         const Rect& screenRect,
@@ -130,5 +132,4 @@ private:
     std::unordered_map<TextureId, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> _userTextures;
     bool _isInitialized = false;
 };
-
 }

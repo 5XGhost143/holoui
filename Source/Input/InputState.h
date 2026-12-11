@@ -8,7 +8,6 @@
 #include <string_view>
 
 namespace holo {
-
 class InputState {
 public:
     void beginFrame(float mouseX, float mouseY, bool leftMouseDown);
@@ -39,6 +38,8 @@ public:
 private:
     static constexpr size_t kMouseButtonCount = 3;
     static constexpr size_t kKeyCount = 32;
+    static_assert(static_cast<size_t>(MouseButton::Middle) < kMouseButtonCount);
+    static_assert(static_cast<size_t>(Key::Z) < kKeyCount);
 
     Vec2 _mousePosition;
     Vec2 _previousMousePosition;
@@ -50,10 +51,18 @@ private:
     std::array<bool, kMouseButtonCount> _previousMouseDown{};
     std::array<bool, kMouseButtonCount> _pendingMouseDown{};
     std::array<bool, kMouseButtonCount> _hasPendingMouseButton{};
+    std::array<bool, kMouseButtonCount> _mousePressed{};
+    std::array<bool, kMouseButtonCount> _mouseReleased{};
+    std::array<bool, kMouseButtonCount> _pendingMousePressed{};
+    std::array<bool, kMouseButtonCount> _pendingMouseReleased{};
 
     std::array<bool, kKeyCount> _keysDown{};
     std::array<bool, kKeyCount> _previousKeysDown{};
     std::array<bool, kKeyCount> _pendingKeysDown{};
+    std::array<bool, kKeyCount> _keyPressed{};
+    std::array<bool, kKeyCount> _keyReleased{};
+    std::array<bool, kKeyCount> _pendingKeyPressed{};
+    std::array<bool, kKeyCount> _pendingKeyReleased{};
 
     bool _isShiftDown = false;
     bool _isCtrlDown = false;
@@ -63,5 +72,4 @@ private:
     std::string _textInput;
     std::string _pendingTextInput;
 };
-
 }

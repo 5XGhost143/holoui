@@ -4,7 +4,6 @@
 #include <string>
 
 namespace {
-
 const holo::LayoutNode* findNodeByText(const holo::LayoutEngine& engine, std::string_view text) {
     for (const holo::LayoutNode& node : engine.nodes()) {
         if (node.textContent == text) {
@@ -24,7 +23,6 @@ const holo::LayoutNode* findFirstNodeOfType(
     }
     return nullptr;
 }
-
 }
 
 HOLO_TEST(ButtonCheckboxAndToggle_WhenClickedByMouse_TriggerAndMutateBoundState) {
@@ -184,4 +182,46 @@ HOLO_TEST(NestedChildStyleAndDisabledButton_WhenDeclaredOnContainer_StylesButton
     runGui(center.x, center.y, true);
     runGui(center.x, center.y, false);
     HOLO_EXPECT(clicks == 0);
+}
+
+HOLO_TEST(TextInputAndDisabledSlider_WhenMultibyteEditedOrDisabledDragged_DeletesCodepointAndBlocksDisabledSlider) {
+    holo::Context ui;
+    std::string textValue = "M\xC3\xA4";
+    float lockedVolume = 25.0f;
+
+    auto runGui = [&](float mx, float my, bool down) {
+        ui.beginFrame(800.0f, 600.0f, mx, my, down);
+        holo::window("Editor");
+        holo::textInput("Name", textValue);
+        holo::slider("LockedVol", lockedVolume, 0.0f, 100.0f, holo::Style(), false);
+        holo::end();
+        ui.endFrame();
+    };
+
+    runGui(0.0f, 0.0f, false);
+
+    ui.setKey(holo::Key::Tab, true);
+    runGui(0.0f, 0.0f, false);
+    ui.setKey(holo::Key::Tab, false);
+
+    ui.setKey(holo::Key::Backspace, true);
+    runGui(0.0f, 0.0f, false);
+    ui.setKey(holo::Key::Backspace, false);
+    HOLO_EXPECT(textValue == "M");
+
+    ui.setModifiers(false, true, false);
+    ui.addTextInput("x");
+    runGui(0.0f, 0.0f, false);
+    ui.setModifiers(false, false, false);
+    HOLO_EXPECT(textValue == "M");
+
+    const holo::LayoutNode* sliderWrapper = findFirstNodeOfType(ui.layout(), holo::Slider);
+    HOLO_EXPECT(sliderWrapper != nullptr);
+    const holo::LayoutNode& trackArea = ui.layout().node(sliderWrapper->children.back());
+    const float dragX = trackArea.borderBox.x + trackArea.borderBox.width * 0.8f;
+    const float dragY = trackArea.borderBox.y + trackArea.borderBox.height * 0.5f;
+
+    runGui(dragX, dragY, true);
+    runGui(dragX, dragY, false);
+    HOLO_EXPECT_NEAR(lockedVolume, 25.0f, 0.001f);
 }

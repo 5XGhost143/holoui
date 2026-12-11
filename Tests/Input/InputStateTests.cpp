@@ -41,3 +41,27 @@ HOLO_TEST(BeginFrame_WhenScrollAndTextQueued_ExposesForOneFrameOnly) {
     HOLO_EXPECT(input.isKeyDown(holo::Key::Tab));
     HOLO_EXPECT(!input.wasKeyPressed(holo::Key::Tab));
 }
+
+HOLO_TEST(BeginFrame_WhenSubFramePressAndReleaseQueued_LatchesBothPressedAndReleasedInNextFrame) {
+    holo::InputState input;
+    input.beginFrame(10.0f, 10.0f, false);
+
+    input.setMouseButton(holo::MouseButton::Right, true);
+    input.setMouseButton(holo::MouseButton::Right, false);
+    input.setKeyDown(holo::Key::Enter, true);
+    input.setKeyDown(holo::Key::Enter, false);
+
+    input.beginFrame(10.0f, 10.0f, false);
+    HOLO_EXPECT(!input.isMouseDown(holo::MouseButton::Right));
+    HOLO_EXPECT(input.wasMousePressed(holo::MouseButton::Right));
+    HOLO_EXPECT(input.wasMouseReleased(holo::MouseButton::Right));
+    HOLO_EXPECT(!input.isKeyDown(holo::Key::Enter));
+    HOLO_EXPECT(input.wasKeyPressed(holo::Key::Enter));
+    HOLO_EXPECT(input.wasKeyReleased(holo::Key::Enter));
+
+    input.beginFrame(10.0f, 10.0f, false);
+    HOLO_EXPECT(!input.wasMousePressed(holo::MouseButton::Right));
+    HOLO_EXPECT(!input.wasMouseReleased(holo::MouseButton::Right));
+    HOLO_EXPECT(!input.wasKeyPressed(holo::Key::Enter));
+    HOLO_EXPECT(!input.wasKeyReleased(holo::Key::Enter));
+}

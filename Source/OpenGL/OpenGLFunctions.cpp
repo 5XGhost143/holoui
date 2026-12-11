@@ -5,18 +5,20 @@
 #endif
 
 namespace holo::gl {
-
 namespace {
-
 void* resolveGlProcedure(const char* name) {
 #if defined(_WIN32)
     PROC proc = wglGetProcAddress(name);
     const auto address = reinterpret_cast<std::uintptr_t>(proc);
-    if (proc == nullptr || address == 1 || address == 2 || address == 3 ||
-        address == static_cast<std::uintptr_t>(-1)) {
-        return nullptr;
+    if (proc != nullptr && address != 1 && address != 2 && address != 3 &&
+        address != static_cast<std::uintptr_t>(-1)) {
+        return reinterpret_cast<void*>(proc);
     }
-    return reinterpret_cast<void*>(proc);
+    HMODULE glModule = GetModuleHandleW(L"opengl32.dll");
+    if (glModule != nullptr) {
+        return reinterpret_cast<void*>(GetProcAddress(glModule, name));
+    }
+    return nullptr;
 #else
     void (*proc)() = glXGetProcAddressARB(reinterpret_cast<const GLubyte*>(name));
     return reinterpret_cast<void*>(proc);
@@ -28,49 +30,47 @@ bool loadRequired(FnPtr& target, const char* symbolName) {
     target = reinterpret_cast<FnPtr>(resolveGlProcedure(symbolName));
     return target != nullptr;
 }
-
 }
 
 bool OpenGLFunctions::load() {
-    bool ok = true;
-    ok = loadRequired(activeTexture, "glActiveTexture") && ok;
-    ok = loadRequired(attachShader, "glAttachShader") && ok;
-    ok = loadRequired(bindBuffer, "glBindBuffer") && ok;
-    ok = loadRequired(bindFramebuffer, "glBindFramebuffer") && ok;
-    ok = loadRequired(bindVertexArray, "glBindVertexArray") && ok;
-    ok = loadRequired(blendEquation, "glBlendEquation") && ok;
-    ok = loadRequired(blendEquationSeparate, "glBlendEquationSeparate") && ok;
-    ok = loadRequired(blendFuncSeparate, "glBlendFuncSeparate") && ok;
-    ok = loadRequired(bufferData, "glBufferData") && ok;
-    ok = loadRequired(checkFramebufferStatus, "glCheckFramebufferStatus") && ok;
-    ok = loadRequired(compileShader, "glCompileShader") && ok;
-    ok = loadRequired(createProgram, "glCreateProgram") && ok;
-    ok = loadRequired(createShader, "glCreateShader") && ok;
-    ok = loadRequired(deleteBuffers, "glDeleteBuffers") && ok;
-    ok = loadRequired(deleteFramebuffers, "glDeleteFramebuffers") && ok;
-    ok = loadRequired(deleteProgram, "glDeleteProgram") && ok;
-    ok = loadRequired(deleteShader, "glDeleteShader") && ok;
-    ok = loadRequired(deleteVertexArrays, "glDeleteVertexArrays") && ok;
-    ok = loadRequired(detachShader, "glDetachShader") && ok;
+    bool isLoaded = true;
+    isLoaded = loadRequired(activeTexture, "glActiveTexture") && isLoaded;
+    isLoaded = loadRequired(attachShader, "glAttachShader") && isLoaded;
+    isLoaded = loadRequired(bindBuffer, "glBindBuffer") && isLoaded;
+    isLoaded = loadRequired(bindFramebuffer, "glBindFramebuffer") && isLoaded;
+    isLoaded = loadRequired(bindVertexArray, "glBindVertexArray") && isLoaded;
+    isLoaded = loadRequired(blendEquation, "glBlendEquation") && isLoaded;
+    isLoaded = loadRequired(blendEquationSeparate, "glBlendEquationSeparate") && isLoaded;
+    isLoaded = loadRequired(blendFuncSeparate, "glBlendFuncSeparate") && isLoaded;
+    isLoaded = loadRequired(bufferData, "glBufferData") && isLoaded;
+    isLoaded = loadRequired(checkFramebufferStatus, "glCheckFramebufferStatus") && isLoaded;
+    isLoaded = loadRequired(compileShader, "glCompileShader") && isLoaded;
+    isLoaded = loadRequired(createProgram, "glCreateProgram") && isLoaded;
+    isLoaded = loadRequired(createShader, "glCreateShader") && isLoaded;
+    isLoaded = loadRequired(deleteBuffers, "glDeleteBuffers") && isLoaded;
+    isLoaded = loadRequired(deleteFramebuffers, "glDeleteFramebuffers") && isLoaded;
+    isLoaded = loadRequired(deleteProgram, "glDeleteProgram") && isLoaded;
+    isLoaded = loadRequired(deleteShader, "glDeleteShader") && isLoaded;
+    isLoaded = loadRequired(deleteVertexArrays, "glDeleteVertexArrays") && isLoaded;
+    isLoaded = loadRequired(detachShader, "glDetachShader") && isLoaded;
     drawElementsBaseVertex = reinterpret_cast<decltype(drawElementsBaseVertex)>(
         resolveGlProcedure("glDrawElementsBaseVertex"));
-    ok = loadRequired(enableVertexAttribArray, "glEnableVertexAttribArray") && ok;
-    ok = loadRequired(framebufferTexture2D, "glFramebufferTexture2D") && ok;
-    ok = loadRequired(genBuffers, "glGenBuffers") && ok;
-    ok = loadRequired(genFramebuffers, "glGenFramebuffers") && ok;
-    ok = loadRequired(genVertexArrays, "glGenVertexArrays") && ok;
-    ok = loadRequired(getAttribLocation, "glGetAttribLocation") && ok;
-    ok = loadRequired(getProgramiv, "glGetProgramiv") && ok;
-    ok = loadRequired(getShaderiv, "glGetShaderiv") && ok;
-    ok = loadRequired(getUniformLocation, "glGetUniformLocation") && ok;
-    ok = loadRequired(linkProgram, "glLinkProgram") && ok;
-    ok = loadRequired(shaderSource, "glShaderSource") && ok;
-    ok = loadRequired(uniform1i, "glUniform1i") && ok;
-    ok = loadRequired(uniform2f, "glUniform2f") && ok;
-    ok = loadRequired(uniform4f, "glUniform4f") && ok;
-    ok = loadRequired(useProgram, "glUseProgram") && ok;
-    ok = loadRequired(vertexAttribPointer, "glVertexAttribPointer") && ok;
-    return ok;
+    isLoaded = loadRequired(enableVertexAttribArray, "glEnableVertexAttribArray") && isLoaded;
+    isLoaded = loadRequired(framebufferTexture2D, "glFramebufferTexture2D") && isLoaded;
+    isLoaded = loadRequired(genBuffers, "glGenBuffers") && isLoaded;
+    isLoaded = loadRequired(genFramebuffers, "glGenFramebuffers") && isLoaded;
+    isLoaded = loadRequired(genVertexArrays, "glGenVertexArrays") && isLoaded;
+    isLoaded = loadRequired(getAttribLocation, "glGetAttribLocation") && isLoaded;
+    isLoaded = loadRequired(getProgramiv, "glGetProgramiv") && isLoaded;
+    isLoaded = loadRequired(getShaderiv, "glGetShaderiv") && isLoaded;
+    isLoaded = loadRequired(getUniformLocation, "glGetUniformLocation") && isLoaded;
+    isLoaded = loadRequired(linkProgram, "glLinkProgram") && isLoaded;
+    isLoaded = loadRequired(shaderSource, "glShaderSource") && isLoaded;
+    isLoaded = loadRequired(uniform1i, "glUniform1i") && isLoaded;
+    isLoaded = loadRequired(uniform2f, "glUniform2f") && isLoaded;
+    isLoaded = loadRequired(uniform4f, "glUniform4f") && isLoaded;
+    isLoaded = loadRequired(useProgram, "glUseProgram") && isLoaded;
+    isLoaded = loadRequired(vertexAttribPointer, "glVertexAttribPointer") && isLoaded;
+    return isLoaded;
 }
-
 }

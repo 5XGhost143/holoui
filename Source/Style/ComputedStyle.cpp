@@ -3,9 +3,7 @@
 #include <algorithm>
 
 namespace holo {
-
 namespace {
-
 bool matchesCondition(const StyleCondition& condition, const StyleResolveContext& context) {
     const float refWidth = context.containerWidth > 0.0f
         ? context.containerWidth
@@ -42,54 +40,6 @@ bool matchesCondition(const StyleCondition& condition, const StyleResolveContext
     return condition.negated ? !rawMatch : rawMatch;
 }
 
-bool hasActiveOverrides(const Style& declared, const StyleResolveContext& context) {
-    for (const Style::ConditionalRule& rule : declared._conditionalRules) {
-        if (rule.overrideStyle != nullptr && matchesCondition(rule.condition, context)) {
-            return true;
-        }
-    }
-    if (context.disabled) {
-        return declared._disabledStyle != nullptr;
-    }
-    return (context.checked && declared._checkedStyle != nullptr) ||
-        (context.hovered && declared._hoverStyle != nullptr) ||
-        (context.focused && declared._focusStyle != nullptr) ||
-        (context.focusVisible && declared._focusVisibleStyle != nullptr) ||
-        (context.active && declared._activeStyle != nullptr);
-}
-
-Style flattenActiveStates(const Style& declared, const StyleResolveContext& context) {
-    Style activeStyle = declared;
-
-    for (const Style::ConditionalRule& rule : declared._conditionalRules) {
-        if (rule.overrideStyle != nullptr && matchesCondition(rule.condition, context)) {
-            activeStyle = activeStyle.mergedWith(*rule.overrideStyle);
-        }
-    }
-
-    if (context.checked && declared._checkedStyle != nullptr) {
-        activeStyle = activeStyle.mergedWith(*declared._checkedStyle);
-    }
-    if (!context.disabled) {
-        if (context.hovered && declared._hoverStyle != nullptr) {
-            activeStyle = activeStyle.mergedWith(*declared._hoverStyle);
-        }
-        if (context.focused && declared._focusStyle != nullptr) {
-            activeStyle = activeStyle.mergedWith(*declared._focusStyle);
-        }
-        if (context.focusVisible && declared._focusVisibleStyle != nullptr) {
-            activeStyle = activeStyle.mergedWith(*declared._focusVisibleStyle);
-        }
-        if (context.active && declared._activeStyle != nullptr) {
-            activeStyle = activeStyle.mergedWith(*declared._activeStyle);
-        }
-    } else if (declared._disabledStyle != nullptr) {
-        activeStyle = activeStyle.mergedWith(*declared._disabledStyle);
-    }
-
-    return activeStyle;
-}
-
 Shadow resolveShadowSpec(
     const Style::ShadowSpec& spec,
     Theme theme,
@@ -102,7 +52,62 @@ Shadow resolveShadowSpec(
         spec.spread,
         spec.inset);
 }
+}
 
+bool ComputedStyle::hasActiveOverrides(const Style& declared, const StyleResolveContext& context) {
+    for (const Style::ConditionalRule& rule : declared._conditionalRules) {
+        if (rule.overrideStyle != nullptr && matchesCondition(rule.condition, context)) {
+            return true;
+        }
+    }
+    if (context.checked && declared._checkedStyle != nullptr) {
+        return true;
+    }
+    if (context.disabled) {
+        return declared._disabledStyle != nullptr;
+    }
+    return (context.hovered && declared._hoverStyle != nullptr) ||
+        (context.focused && declared._focusStyle != nullptr) ||
+        (context.focusVisible && declared._focusVisibleStyle != nullptr) ||
+        (context.active && declared._activeStyle != nullptr);
+}
+
+Style ComputedStyle::flattenActiveStates(const Style& declared, const StyleResolveContext& context) {
+    Style activeStyle = declared;
+
+    for (const Style::ConditionalRule& rule : declared._conditionalRules) {
+        if (rule.overrideStyle != nullptr && matchesCondition(rule.condition, context)) {
+            activeStyle = activeStyle.mergedWith(*rule.overrideStyle);
+        }
+    }
+
+    if (context.checked && activeStyle._checkedStyle != nullptr) {
+        const std::shared_ptr<Style> checkedOverride = activeStyle._checkedStyle;
+        activeStyle = activeStyle.mergedWith(*checkedOverride);
+    }
+    if (!context.disabled) {
+        if (context.hovered && activeStyle._hoverStyle != nullptr) {
+            const std::shared_ptr<Style> hoverOverride = activeStyle._hoverStyle;
+            activeStyle = activeStyle.mergedWith(*hoverOverride);
+        }
+        if (context.focused && activeStyle._focusStyle != nullptr) {
+            const std::shared_ptr<Style> focusOverride = activeStyle._focusStyle;
+            activeStyle = activeStyle.mergedWith(*focusOverride);
+        }
+        if (context.focusVisible && activeStyle._focusVisibleStyle != nullptr) {
+            const std::shared_ptr<Style> focusVisOverride = activeStyle._focusVisibleStyle;
+            activeStyle = activeStyle.mergedWith(*focusVisOverride);
+        }
+        if (context.active && activeStyle._activeStyle != nullptr) {
+            const std::shared_ptr<Style> activeOverride = activeStyle._activeStyle;
+            activeStyle = activeStyle.mergedWith(*activeOverride);
+        }
+    } else if (activeStyle._disabledStyle != nullptr) {
+        const std::shared_ptr<Style> disabledOverride = activeStyle._disabledStyle;
+        activeStyle = activeStyle.mergedWith(*disabledOverride);
+    }
+
+    return activeStyle;
 }
 
 ShapeStyle ComputedStyle::toShapeStyle() const {
@@ -391,5 +396,4 @@ ComputedStyle ComputedStyle::resolve(
 
     return out;
 }
-
 }

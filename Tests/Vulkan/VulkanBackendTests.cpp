@@ -11,7 +11,6 @@
 #include <vector>
 
 namespace {
-
 uint32_t findVkMemType(
     VkPhysicalDevice phys,
     uint32_t typeBits,
@@ -289,6 +288,30 @@ public:
         backend.render(_cmd);
         vkCmdEndRenderPass(_cmd);
 
+        VkImageMemoryBarrier readbackBarrier{};
+        readbackBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        readbackBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        readbackBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        readbackBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        readbackBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        readbackBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        readbackBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        readbackBarrier.image = _targetImage;
+        readbackBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        readbackBarrier.subresourceRange.levelCount = 1;
+        readbackBarrier.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(
+            _cmd,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,
+            0,
+            nullptr,
+            0,
+            nullptr,
+            1,
+            &readbackBarrier);
+
         VkBufferImageCopy copyRegion{};
         copyRegion.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         copyRegion.imageSubresource.layerCount = 1;
@@ -346,7 +369,6 @@ private:
     VkCommandBuffer _cmd = VK_NULL_HANDLE;
     bool _ready = false;
 };
-
 }
 
 HOLO_TEST(VulkanRender_WhenRoundedGradientTextAndOpacityGroupDrawn_MatchesExpectedPixels) {
@@ -434,6 +456,82 @@ HOLO_TEST(VulkanRender_WhenRoundedGradientTextAndOpacityGroupDrawn_MatchesExpect
 
     const auto groupOverlap = vk.pixelAt(pixels, 155, 105);
     HOLO_EXPECT(groupOverlap[0] >= 120 && groupOverlap[0] <= 136);
+}
+
+HOLO_TEST(VulkanRender_WhenMultipleBackdropBlursAndNestedOpacityLayersDrawn_IsolatesBlursAndCompositesNested) {
+    constexpr int kWidth = 200;
+    constexpr int kHeight = 120;
+    HeadlessVulkanContext vk(kWidth, kHeight);
+    if (!vk.isAvailable()) {
+        return;
+    }
+
+    holo::Context ui;
+    holo::VulkanBackend backend(
+        ui,
+        vk.physicalDevice(),
+        vk.device(),
+        vk.queue(),
+        vk.queueFamily(),
+        vk.renderPass());
+    HOLO_EXPECT(backend.isValid());
+
+    std::vector<uint8_t> backdropPixels(static_cast<size_t>(kWidth * kHeight * 4), 0u);
+    for (int y = 0; y < kHeight; y++) {
+        for (int x = 0; x < kWidth; x++) {
+            const size_t idx = static_cast<size_t>((y * kWidth + x) * 4);
+            if (x < 40) {
+                backdropPixels[idx + 0] = 255u;
+            } else if (x >= 100 && x < 140) {
+                backdropPixels[idx + 1] = 255u;
+            } else if (x >= 140) {
+                backdropPixels[idx + 2] = 255u;
+            }
+            backdropPixels[idx + 3] = 255u;
+        }
+    }
+    const holo::TextureId backdropTex = backend.createTextureRgba8(kWidth, kHeight, backdropPixels.data());
+    HOLO_EXPECT(backdropTex != holo::kNoTexture);
+    backend.setBackdropTexture(backdropTex);
+
+    ui.beginFrame(static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 0.0f, false);
+
+    holo::box(
+        holo::style().position(holo::Absolute).left(10).top(10).width(60).height(40).backdropBlur(10.0f));
+    holo::end();
+
+    holo::box(
+        holo::style().position(holo::Absolute).left(110).top(10).width(60).height(40).backdropBlur(10.0f));
+    holo::end();
+
+    holo::box(
+        holo::style().position(holo::Absolute).left(20).top(70).width(120).height(40).opacity(0.5f));
+    holo::box(
+        holo::style().position(holo::Absolute).left(0).top(0).width(50).height(40).background("#ffffff"));
+    holo::end();
+    holo::box(
+        holo::style().position(holo::Absolute).left(60).top(0).width(50).height(40).opacity(0.5f));
+    holo::box(
+        holo::style().position(holo::Absolute).left(0).top(0).width(50).height(40).background("#ffffff"));
+    holo::end();
+    holo::end();
+    holo::end();
+
+    ui.endFrame();
+
+    const std::vector<uint8_t> pixels = vk.executeAndReadback(backend);
+
+    const auto firstBlurSeam = vk.pixelAt(pixels, 38, 30);
+    const auto secondBlurSeam = vk.pixelAt(pixels, 138, 30);
+    HOLO_EXPECT(firstBlurSeam[0] > 60 && firstBlurSeam[1] <= 10 && firstBlurSeam[2] <= 10);
+    HOLO_EXPECT(secondBlurSeam[1] > 40 && secondBlurSeam[2] > 40 && secondBlurSeam[0] <= 10);
+
+    const auto outerLayerPx = vk.pixelAt(pixels, 35, 90);
+    const auto nestedLayerPx = vk.pixelAt(pixels, 95, 90);
+    HOLO_EXPECT(outerLayerPx[0] >= 118 && outerLayerPx[0] <= 138);
+    HOLO_EXPECT(nestedLayerPx[0] >= 54 && nestedLayerPx[0] <= 74);
+
+    backend.destroyTexture(backdropTex);
 }
 
 #endif

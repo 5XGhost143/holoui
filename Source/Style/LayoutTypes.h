@@ -6,7 +6,6 @@
 #include <vector>
 
 namespace holo {
-
 enum class DisplayMode : uint8_t {
     Flex = 0,
     Grid = 1,
@@ -119,9 +118,12 @@ enum class TrackUnit : uint8_t {
 
 struct GridTrack {
     TrackUnit unit = TrackUnit::Fraction;
-    Length minLength = Length::px(0.0f);
-    Length maxLength = Length::px(0.0f);
+    Length minLength = Length::unset();
+    Length maxLength = Length::unset();
     float fraction = 1.0f;
+
+    GridTrack() = default;
+    GridTrack(const Length& fixedLength);
 };
 
 struct GridTemplate {
@@ -193,5 +195,4 @@ inline constexpr TransitionProperty All = TransitionProperty::All;
 inline constexpr TransitionProperty Background = TransitionProperty::Background;
 
 inline constexpr int Infinite = -1;
-
 }

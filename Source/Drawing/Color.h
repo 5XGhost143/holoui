@@ -4,7 +4,6 @@
 #include <string_view>
 
 namespace holo {
-
 struct Color {
     float r = 0.0f;
     float g = 0.0f;
@@ -38,5 +37,4 @@ struct Color {
 Color rgb(int red, int green, int blue);
 Color rgba(int red, int green, int blue, float alpha);
 Color hsl(float hueDegrees, float saturationPercent, float lightnessPercent, float alpha = 1.0f);
-
 }
