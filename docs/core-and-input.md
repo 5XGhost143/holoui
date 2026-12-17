@@ -389,7 +389,7 @@ public:
 
 ---
 
-## QoL Core APIs: ID Scopes, Shortcuts, Clipboard, Window Chrome & `UiDevMode`
+## QoL Core APIs: ID Scopes, Shortcuts, Clipboard, Window Frame & `UiDevMode`
 
 - **ID Scopes & `"##"` Labels**:
   - `holo::pushId(uint64_t | std::string_view)` / `holo::popId()` isolates widget IDs in loops.
@@ -399,10 +399,10 @@ public:
   - `Key` includes full ASCII `A`–`Z` letter bindings alongside navigation and editing keys.
 - **Clipboard Integration**:
   - `ui.setClipboardCallbacks({getText, setText})`, `ui.readClipboard()`, `ui.writeClipboard(...)` (with built-in Win32 clipboard defaults via `Win32Platform`).
-- **Custom Titlebar, System Sync & Win32 Chrome (`Win32/Win32Platform.h`)**:
-  - `ui.hitTestWindowChrome(x, y)` / `ui.wantsWindowDrag(x, y)` returns `WindowHitZone` (`Client`, `TitleBarDrag`, `MinimizeButton`, `MaximizeButton`, `CloseButton`) for host `WM_NCHITTEST` routing.
+- **Custom Titlebar, System Sync & Win32 Frame (`Win32/Win32Platform.h`)**:
+  - `ui.hitTestWindowFrame(x, y)` / `ui.wantsWindowDrag(x, y)` returns `WindowHitZone` (`Client`, `TitleBarDrag`, `MinimizeButton`, `MaximizeButton`, `CloseButton`) for host `WM_NCHITTEST` routing.
   - `holo::detectSystemTheme()`, `holo::detectSystemReducedMotion()`, `ui.syncWithSystemSettings()`.
-  - `Win32Platform::applyWindowChrome(hwnd, WindowBackdrop::Mica | Acrylic | Tabbed, darkTitleBar, roundedCorners)`.
+  - `Win32Platform::applyWindowAppearance(hwnd, WindowBackdrop::Mica | Acrylic | Tabbed, darkTitleBar, roundedCorners)`.
 - **Theme Presets (`Style/Theme.h`)**:
   - `Theme::Dark`, `Theme::Light`, `Theme::HighContrast`, `Theme::Midnight`, `Theme::Nord`.
 - **Developer Mode (`UiDevMode`, Off by Default)**:

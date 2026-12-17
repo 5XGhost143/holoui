@@ -133,7 +133,7 @@ bool Win32Platform::detectReducedMotion() {
     return false;
 }
 
-bool Win32Platform::applyWindowChrome(
+bool Win32Platform::applyWindowAppearance(
     void* nativeWindowHandle,
     WindowBackdrop backdrop,
     bool darkTitleBar,

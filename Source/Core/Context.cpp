@@ -177,8 +177,8 @@ void Context::beginFrame(
     _previousFocusTrapOrder.swap(_focusTrapOrder);
     _focusTrapOrder.clear();
     _focusTrapDepth = 0;
-    _previousWindowChromeRegions.swap(_windowChromeRegions);
-    _windowChromeRegions.clear();
+    _previousWindowFrameRegions.swap(_windowFrameRegions);
+    _windowFrameRegions.clear();
     _previousTextInputFocused = _textInputFocusedThisFrame;
     _textInputFocusedThisFrame = false;
     _hoveredId = 0;
@@ -405,19 +405,19 @@ bool Context::shortcut(Key key, bool ctrl, bool shift, bool alt, bool allowWhile
     return true;
 }
 
-void Context::registerWindowChromeRect(WindowHitZone zone, const Rect& bounds) {
+void Context::registerWindowFrameRect(WindowHitZone zone, const Rect& bounds) {
     if (!bounds.isEmpty()) {
-        _windowChromeRegions.push_back(WindowChromeRegion{bounds, zone});
+        _windowFrameRegions.push_back(WindowFrameRegion{bounds, zone});
     }
 }
 
-WindowHitZone Context::hitTestWindowChrome(float x, float y) const {
+WindowHitZone Context::hitTestWindowFrame(float x, float y) const {
     const Vec2 point(x, y);
-    const auto& regions = (!_isInsideFrame && !_windowChromeRegions.empty())
-        ? _windowChromeRegions
-        : _previousWindowChromeRegions;
+    const auto& regions = (!_isInsideFrame && !_windowFrameRegions.empty())
+        ? _windowFrameRegions
+        : _previousWindowFrameRegions;
     for (size_t i = regions.size(); i > 0; i--) {
-        const WindowChromeRegion& reg = regions[i - 1];
+        const WindowFrameRegion& reg = regions[i - 1];
         if (reg.bounds.contains(point)) {
             return reg.zone;
         }
@@ -426,7 +426,7 @@ WindowHitZone Context::hitTestWindowChrome(float x, float y) const {
 }
 
 bool Context::wantsWindowDrag(float x, float y) const {
-    return hitTestWindowChrome(x, y) == WindowHitZone::TitleBarDrag;
+    return hitTestWindowFrame(x, y) == WindowHitZone::TitleBarDrag;
 }
 
 const FrameMetrics& Context::metrics() const {
@@ -1368,13 +1368,13 @@ void Context::emitLayoutNode(NodeId id) {
             enterOrder
         });
         if (current.windowHitZone != WindowHitZone::Client) {
-            _windowChromeRegions.push_back(WindowChromeRegion{worldBorderBox, current.windowHitZone});
+            _windowFrameRegions.push_back(WindowFrameRegion{worldBorderBox, current.windowHitZone});
         } else if (!rare->windowDragRegion) {
-            _windowChromeRegions.push_back(WindowChromeRegion{worldBorderBox, WindowHitZone::Client});
+            _windowFrameRegions.push_back(WindowFrameRegion{worldBorderBox, WindowHitZone::Client});
         }
     }
     if (rare->windowDragRegion) {
-        _windowChromeRegions.push_back(WindowChromeRegion{worldBorderBox, WindowHitZone::TitleBarDrag});
+        _windowFrameRegions.push_back(WindowFrameRegion{worldBorderBox, WindowHitZone::TitleBarDrag});
     }
 
     if (current.hasClip) {

@@ -148,7 +148,7 @@ HOLO_TEST(IdScopesClipboardAndShortcuts_WhenScopedAndTyping_IsolatesIdsAndProtec
     ui.setModifiers(false, false, false);
 }
 
-HOLO_TEST(WindowChromeAndUiDevMode_WhenDefaultOffOrEnabled_GatesDevToolsAndHitsTitleBar) {
+HOLO_TEST(WindowFrameAndUiDevMode_WhenDefaultOffOrEnabled_GatesDevToolsAndHitsTitleBar) {
     holo::Context ui;
     HOLO_EXPECT(!ui.uiDevMode());
 
@@ -162,7 +162,7 @@ HOLO_TEST(WindowChromeAndUiDevMode_WhenDefaultOffOrEnabled_GatesDevToolsAndHitsT
 
     const size_t baseNodeCount = ui.layout().nodes().size();
     HOLO_EXPECT(ui.wantsWindowDrag(100.0f, 18.0f));
-    HOLO_EXPECT(ui.hitTestWindowChrome(780.0f, 18.0f) == holo::WindowHitZone::CloseButton);
+    HOLO_EXPECT(ui.hitTestWindowFrame(780.0f, 18.0f) == holo::WindowHitZone::CloseButton);
 
     ui.setUiDevMode(true);
     HOLO_EXPECT(ui.uiDevMode());

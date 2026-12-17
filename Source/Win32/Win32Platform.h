@@ -20,7 +20,7 @@ public:
     static void writeClipboardText(std::string_view utf8Text);
     static Theme detectSystemTheme();
     static bool detectReducedMotion();
-    static bool applyWindowChrome(
+    static bool applyWindowAppearance(
         void* nativeWindowHandle,
         WindowBackdrop backdrop = WindowBackdrop::Mica,
         bool darkTitleBar = true,

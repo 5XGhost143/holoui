@@ -156,8 +156,8 @@ public:
         bool alt = false,
         bool allowWhileTyping = false) const;
 
-    void registerWindowChromeRect(WindowHitZone zone, const Rect& bounds);
-    WindowHitZone hitTestWindowChrome(float x, float y) const;
+    void registerWindowFrameRect(WindowHitZone zone, const Rect& bounds);
+    WindowHitZone hitTestWindowFrame(float x, float y) const;
     bool wantsWindowDrag(float x, float y) const;
 
     const FrameMetrics& metrics() const;
@@ -258,7 +258,7 @@ private:
         uint32_t childCounter = 0;
     };
 
-    struct WindowChromeRegion {
+    struct WindowFrameRegion {
         Rect bounds;
         WindowHitZone zone = WindowHitZone::Client;
     };
@@ -304,8 +304,8 @@ private:
     std::vector<ToastItem> _toasts;
     ToastPosition _toastPosition = ToastPosition::BottomRight;
     uint64_t _nextToastId = 1;
-    std::vector<WindowChromeRegion> _windowChromeRegions;
-    std::vector<WindowChromeRegion> _previousWindowChromeRegions;
+    std::vector<WindowFrameRegion> _windowFrameRegions;
+    std::vector<WindowFrameRegion> _previousWindowFrameRegions;
     std::vector<NodeId> _scratchRoots;
     std::vector<NodeId> _scratchPaintOrder;
     mutable std::vector<NodeId> _scratchOrderedChildren;
