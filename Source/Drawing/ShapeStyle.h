@@ -4,6 +4,7 @@
 #include "Drawing/Color.h"
 #include "Drawing/Shadow.h"
 #include "Geometry/CornerRadii.h"
+#include "Style/LayoutTypes.h"
 
 namespace holo {
 struct ShapeStyle {
@@ -11,8 +12,15 @@ struct ShapeStyle {
     CornerRadii radii;
     float borderWidth = 0.0f;
     Color borderColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
+    BorderStyle borderStyle = BorderStyle::Solid;
+    float outlineWidth = 0.0f;
+    Color outlineColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
+    float outlineOffset = 0.0f;
     Shadow outerShadow;
+    Shadow secondaryShadow;
     Shadow insetShadow;
     float opacity = 1.0f;
+    bool squircle = false;
+    ClipShape clipShape = ClipShape::None;
 };
 }

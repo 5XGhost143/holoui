@@ -2,10 +2,11 @@
 
 #include "Core/Context.h"
 #include "Drawing/DrawCommand.h"
+#include "Rendering/RenderPlanner.h"
+#include "Vulkan/VulkanBlockAllocator.h"
 
 #include <vulkan/vulkan.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
@@ -20,6 +21,9 @@ struct VulkanBackendInfo {
     VkRenderPass renderPass = VK_NULL_HANDLE;
     uint32_t subpass = 0;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+    bool useDynamicRendering = false;
+    VkFormat colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    uint32_t framesInFlight = 3;
 };
 
 class VulkanBackend {
@@ -49,24 +53,24 @@ public:
     TextureId registerExternalTexture(VkImageView imageView, VkSampler sampler = VK_NULL_HANDLE);
     void destroyTexture(TextureId textureId);
 
-private:
-    static constexpr size_t kFramesInFlight = 3;
-    static constexpr size_t kInvalidSlot = static_cast<size_t>(-1);
+    size_t allocatedMemoryBlockCount() const;
 
+private:
     struct BufferResource {
         VkBuffer buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        void* mapped = nullptr;
+        VulkanMemoryAllocation allocation;
         VkDeviceSize capacity = 0;
     };
 
     struct TextureResource {
         VkImage image = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VulkanMemoryAllocation allocation;
         VkImageView view = VK_NULL_HANDLE;
         VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
         int width = 0;
         int height = 0;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         bool ownsImage = true;
     };
 
@@ -75,16 +79,15 @@ private:
         VkFramebuffer framebuffer = VK_NULL_HANDLE;
     };
 
-    struct PreparedPopLayer {
-        VkDescriptorSet descriptor = VK_NULL_HANDLE;
-        LayerEffectParams params;
+    struct PendingTextureUpload {
+        TextureId textureId = kNoTexture;
+        BufferResource staging;
     };
 
     bool initializeResources();
     void releaseResources();
     void flushRetiredSlot(size_t slot);
 
-    uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) const;
     bool ensureBufferCapacity(
         BufferResource& resource,
         VkDeviceSize requiredBytes,
@@ -97,6 +100,7 @@ private:
         TextureResource& outTex,
         int width,
         int height,
+        VkFormat format,
         VkImageUsageFlags extraUsage,
         bool deferDestroy = true);
     void destroyTextureResource(TextureResource& tex);
@@ -108,38 +112,24 @@ private:
         TextureResource& target,
         int width,
         int height,
+        VkFormat format,
         const uint8_t* pixels,
         BufferResource& staging,
         bool deferDestroy = true);
+    void flushPendingUploads(VkCommandBuffer cmd);
     bool executeImmediateCommands(void (*recordFn)(VkCommandBuffer, void*), void* userData);
 
     void syncFontAtlas(VkCommandBuffer cmd, BufferResource& staging);
+    bool ensureOffscreenTargets();
     bool ensureOffscreenTarget(OffscreenTarget& target, int width, int height);
     void destroyOffscreenTarget(OffscreenTarget& target);
     void retireOffscreenTarget(OffscreenTarget& target);
-    size_t acquireLayerTarget(int width, int height);
-    OffscreenTarget* acquireBlurOutputTarget(int width, int height);
 
-    void recordOffscreenPasses(VkCommandBuffer cmd);
-    VkDescriptorSet recordTwoPassBlur(
-        VkCommandBuffer cmd,
-        VkDescriptorSet sourceDesc,
-        const Rect& region,
-        float blurRadius,
-        int viewportWidth,
-        int viewportHeight,
-        BufferResource& quadVerts,
-        VkDeviceSize& ioQuadByteOffset);
-    void recordDrawBatch(
-        VkCommandBuffer cmd,
-        const DrawCommand& command,
-        int viewportWidth,
-        int viewportHeight,
-        VkBuffer vertexBuffer,
-        VkBuffer indexBuffer);
+    void recordOffscreenSteps(VkCommandBuffer cmd);
 
     Context& _context;
     VulkanBackendInfo _info;
+    VulkanBlockAllocator _allocator;
 
     VkDescriptorPool _descriptorPool = VK_NULL_HANDLE;
     VkDescriptorSetLayout _textureSetLayout = VK_NULL_HANDLE;
@@ -157,13 +147,14 @@ private:
 
     VkCommandPool _internalCmdPool = VK_NULL_HANDLE;
 
-    std::array<BufferResource, kFramesInFlight> _vertexBuffers{};
-    std::array<BufferResource, kFramesInFlight> _indexBuffers{};
-    std::array<BufferResource, kFramesInFlight> _effectQuadBuffers{};
-    std::array<BufferResource, kFramesInFlight> _stagingBuffers{};
-    std::array<std::vector<BufferResource>, kFramesInFlight> _retiredBuffers{};
-    std::array<std::vector<TextureResource>, kFramesInFlight> _retiredTextures{};
-    std::array<std::vector<VkFramebuffer>, kFramesInFlight> _retiredFramebuffers{};
+    std::vector<BufferResource> _vertexBuffers;
+    std::vector<BufferResource> _indexBuffers;
+    std::vector<uint64_t> _vertexBufferHashes;
+    std::vector<BufferResource> _effectQuadBuffers;
+    std::vector<BufferResource> _stagingBuffers;
+    std::vector<std::vector<BufferResource>> _retiredBuffers;
+    std::vector<std::vector<TextureResource>> _retiredTextures;
+    std::vector<std::vector<VkFramebuffer>> _retiredFramebuffers;
     BufferResource _whiteStagingBuffer{};
     size_t _frameSlot = 0;
 
@@ -173,15 +164,11 @@ private:
 
     TextureId _nextTextureId = 100;
     std::unordered_map<TextureId, TextureResource> _userTextures;
+    std::vector<PendingTextureUpload> _pendingUploads;
     TextureId _backdropTextureId = kNoTexture;
 
-    OffscreenTarget _blurPing;
-    std::vector<OffscreenTarget> _blurOutputs;
-    size_t _blurOutputCursor = 0;
-    std::vector<OffscreenTarget> _layerPool;
-    std::vector<bool> _layerInUse;
-    std::vector<PreparedPopLayer> _preparedPopLayers;
-    std::vector<VkDescriptorSet> _preparedBackdropDescriptors;
+    std::vector<OffscreenTarget> _offscreenTargets;
+    RenderPlan _renderPlan;
     uint64_t _preparedFrameIndex = 0;
 
     bool _isInitialized = false;

@@ -37,7 +37,7 @@ public:
 
 private:
     static constexpr size_t kMouseButtonCount = 3;
-    static constexpr size_t kKeyCount = 32;
+    static constexpr size_t kKeyCount = 64;
     static_assert(static_cast<size_t>(MouseButton::Middle) < kMouseButtonCount);
     static_assert(static_cast<size_t>(Key::Z) < kKeyCount);
 

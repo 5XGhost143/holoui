@@ -2,10 +2,12 @@
 
 #include "Geometry/Rect.h"
 #include "Geometry/Vec2.h"
+#include "Memory/EpochCache.h"
 #include "Text/FontAtlas.h"
 #include "Text/TextStyle.h"
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -19,8 +21,16 @@ struct PositionedGlyph {
     bool hasGeometry = false;
 };
 
+struct TextLineSpan {
+    float x = 0.0f;
+    float baselineY = 0.0f;
+    float width = 0.0f;
+    float ascent = 0.0f;
+};
+
 struct TextLayoutResult {
     std::vector<PositionedGlyph> glyphs;
+    std::vector<TextLineSpan> lines;
     Vec2 measuredSize;
     int lineCount = 0;
     bool wasTruncated = false;
@@ -33,5 +43,31 @@ public:
         std::string_view utf8Text,
         const TextStyle& style,
         float maxWidth = 0.0f);
+};
+
+class TextLayoutCache {
+public:
+    const TextLayoutResult& resolve(
+        FontAtlas& atlas,
+        std::string_view utf8Text,
+        const TextStyle& style,
+        float maxWidth,
+        uint64_t currentFrame,
+        int& outOldAtlasW,
+        int& outOldAtlasH);
+
+    void sweep(uint64_t currentFrame, uint64_t ttlFrames);
+
+private:
+    struct CachedEntry {
+        std::string text;
+        TextStyle style;
+        float maxWidth = 0.0f;
+        int atlasWidth = 0;
+        int atlasHeight = 0;
+        TextLayoutResult result;
+    };
+
+    EpochCache<uint64_t, CachedEntry> _cache;
 };
 }

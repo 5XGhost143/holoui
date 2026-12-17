@@ -1,7 +1,9 @@
 #pragma once
 
+#include "Drawing/Brush.h"
 #include "Drawing/Color.h"
 #include "Drawing/Shadow.h"
+#include "Style/LayoutTypes.h"
 
 #include <cstdint>
 #include <string>
@@ -26,5 +28,12 @@ struct TextStyle {
     bool ellipsis = false;
     int lineClamp = 0;
     bool balance = false;
+    TextDecoration decoration = TextDecoration::None;
+    float underlineOffset = 2.0f;
+    float decorationThickness = 1.5f;
+    TextTransform transform = TextTransform::None;
+    WhiteSpace whiteSpace = WhiteSpace::Normal;
+    bool tabularNums = false;
+    Brush gradientFill = Brush::none();
 };
 }

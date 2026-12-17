@@ -225,3 +225,132 @@ HOLO_TEST(TextInputAndDisabledSlider_WhenMultibyteEditedOrDisabledDragged_Delete
     runGui(dragX, dragY, false);
     HOLO_EXPECT_NEAR(lockedVolume, 25.0f, 0.001f);
 }
+
+HOLO_TEST(Skeleton_WhenRenderedInFrame_CreatesAnimatedPlaceholderBox) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false, 0.35f);
+    holo::box(holo::style().width(300).padding(16));
+    holo::skeleton(holo::style().width(200).height(24));
+    holo::end();
+    ui.endFrame();
+
+    const holo::LayoutNode& skel = ui.layout().node(1);
+    HOLO_EXPECT_NEAR(skel.borderBox.width, 200.0f, 0.01f);
+    HOLO_EXPECT_NEAR(skel.borderBox.height, 24.0f, 0.01f);
+    HOLO_EXPECT(skel.computed.background.kind == holo::BrushKind::LinearGradient);
+}
+
+HOLO_TEST(TextInputUndoAndSelection_WhenEditedWithClipboardAndUndo_UpdatesBufferCleanly) {
+    holo::Context ui;
+    std::string clipBuffer;
+    ui.setClipboardCallbacks({
+        [&]() { return clipBuffer; },
+        [&](std::string_view val) { clipBuffer = std::string(val); }
+    });
+
+    std::string textVal = "Hello";
+    auto runFrame = [&](float mx = 0.0f, float my = 0.0f, bool down = false) {
+        ui.beginFrame(800.0f, 600.0f, mx, my, down);
+        holo::textInput("Input", textVal);
+        ui.endFrame();
+    };
+
+    runFrame();
+    ui.setKey(holo::Key::Tab, true);
+    runFrame();
+    ui.setKey(holo::Key::Tab, false);
+
+    ui.setModifiers(true, false, false);
+    ui.setKey(holo::Key::Left, true);
+    runFrame();
+    ui.setKey(holo::Key::Left, false);
+    ui.setKey(holo::Key::Left, true);
+    runFrame();
+    ui.setKey(holo::Key::Left, false);
+    ui.setModifiers(false, false, false);
+
+    ui.setModifiers(false, true, false);
+    ui.setKey(holo::Key::C, true);
+    runFrame();
+    ui.setKey(holo::Key::C, false);
+    HOLO_EXPECT(clipBuffer == "lo");
+
+    ui.setKey(holo::Key::Backspace, false);
+    ui.setModifiers(false, false, false);
+    ui.setKey(holo::Key::Backspace, true);
+    runFrame();
+    ui.setKey(holo::Key::Backspace, false);
+    HOLO_EXPECT(textVal == "Hel");
+
+    ui.setModifiers(false, true, false);
+    ui.setKey(holo::Key::Z, true);
+    runFrame();
+    ui.setKey(holo::Key::Z, false);
+    HOLO_EXPECT(textVal == "Hello");
+
+    ui.setKey(holo::Key::Y, true);
+    runFrame();
+    ui.setKey(holo::Key::Y, false);
+    ui.setModifiers(false, false, false);
+    HOLO_EXPECT(textVal == "Hel");
+}
+
+HOLO_TEST(VirtualListModalTabsAndWidgets_WhenRenderedAndClosed_WorkAsExpected) {
+    holo::Context ui;
+    bool modalOpen = true;
+    int activeTab = 0;
+    int selectedRadio = 1;
+    float numValue = 10.0f;
+    size_t renderedCount = 0;
+    std::vector<holo::TableColumn> cols{
+        {"Name", 150.0f, true, true},
+        {"Score", 100.0f, true, true}
+    };
+    holo::TableState tableState;
+
+    ui.pushToast("Saved", "Changes applied", holo::ToastVariant::Success, 0.5f);
+
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false, 0.1f);
+    const std::vector<std::string_view> tabNames{"General", "Advanced"};
+    holo::tabs("settingsTabs", activeTab, tabNames);
+    holo::radio("Opt A", selectedRadio, 0);
+    holo::radio("Opt B", selectedRadio, 1);
+    holo::numberInput("Amount", numValue, 0.0f, 100.0f, 2.0f);
+    holo::progressBar(0.65f);
+    holo::badge("Active", holo::BadgeVariant::Success);
+    holo::spinner(20.0f);
+
+    holo::beginTable("users", cols, tableState);
+    holo::beginTableRow();
+    holo::tableCell("Alice", 150.0f);
+    holo::tableCell("99", 100.0f);
+    holo::endTableRow();
+    holo::endTable();
+
+    holo::virtualList("bigList", 100000, 32.0f, [&](size_t idx) {
+        renderedCount += 1;
+        holo::text(idx == 0 ? "Row 0" : "Row");
+    }, holo::style().height(200));
+
+    if (holo::beginModal("Confirm", modalOpen)) {
+        holo::text("Are you sure?");
+        holo::endModal();
+    }
+    ui.endFrame();
+
+    HOLO_EXPECT(renderedCount > 0 && renderedCount < 25);
+    HOLO_EXPECT(ui.activeToasts().size() == 1);
+    HOLO_EXPECT(modalOpen);
+
+    ui.setKey(holo::Key::Escape, true);
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false, 0.6f);
+    if (holo::beginModal("Confirm", modalOpen)) {
+        holo::text("Are you sure?");
+        holo::endModal();
+    }
+    ui.endFrame();
+    ui.setKey(holo::Key::Escape, false);
+
+    HOLO_EXPECT(!modalOpen);
+    HOLO_EXPECT(ui.activeToasts().empty());
+}

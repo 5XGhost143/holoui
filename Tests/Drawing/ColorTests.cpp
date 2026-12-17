@@ -42,3 +42,16 @@ HOLO_TEST(FromHexAndPackRgba8_WhenCaseInsensitiveTransparentOrNanProvided_Handle
     HOLO_EXPECT(((packed >> 16u) & 0xFFu) == 0u);
     HOLO_EXPECT(((packed >> 24u) & 0xFFu) == 255u);
 }
+
+HOLO_TEST(OklchAndColorMix_WhenValidInputsProvided_ProducesExpectedPerceptualColors) {
+    const holo::Color green = holo::oklch(0.72f, 0.16f, 145.0f, 0.85f);
+    HOLO_EXPECT(green.g > green.r);
+    HOLO_EXPECT(green.g > green.b);
+    HOLO_EXPECT_NEAR(green.a, 0.85f, 0.001f);
+
+    const holo::Color red = holo::Color::fromHex("#ff0000");
+    const holo::Color blue = holo::Color::fromHex("#0000ff");
+    const holo::Color mid = holo::colorMix(red, blue, 0.5f);
+    HOLO_EXPECT(mid.r > 0.2f && mid.b > 0.2f);
+    HOLO_EXPECT_NEAR(mid.withAlpha(0.3f).a, 0.3f, 0.001f);
+}

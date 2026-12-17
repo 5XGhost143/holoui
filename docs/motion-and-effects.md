@@ -15,6 +15,10 @@ Style translate(const Length& dx, const Length& dy) const;
 Style scale(float uniformFactor) const;
 Style scale(float scaleX, float scaleY) const;
 Style rotate(float angleDegrees) const;
+Style rotateX(float angleDegrees) const;
+Style rotateY(float angleDegrees) const;
+Style skew(float degX, float degY) const;
+Style perspective(float distancePixels) const;
 Style origin(AlignMode transformOrigin) const;
 ```
 
@@ -24,6 +28,9 @@ Style origin(AlignMode transformOrigin) const;
 | `.scale(factor)` | `scale: factor` | `(1.0f, 1.0f)` | Uniformly scales the element around its transform origin. |
 | `.scale(sx, sy)` | `scale: sx sy` | `(1.0f, 1.0f)` | Non-uniformly scales X and Y axes around the transform origin. |
 | `.rotate(degrees)` | `rotate: deg` | `0.0f` | Rotates clockwise by `degrees` around the transform origin. Because HoloUI evaluates rounded rectangles via local-coordinate SDFs in the fragment shader, rotated edges remain razor-sharp and antialiased at every angle. |
+| `.rotateX(deg)` / `.rotateY(deg)` | `rotateX(...)` / `rotateY(...)` | `0.0f` | Applies 3D foreshortening projection around horizontal/vertical axes. |
+| `.skew(degX, degY)` | `skew(degX, degY)` | `(0, 0)` | Applies affine X/Y shear distortion around the transform origin. |
+| `.perspective(distancePixels)` | `perspective` | `0.0f` | Sets projection depth distance in pixels. |
 | `.origin(mode)` | `transform-origin` | `holo::Center` | Selects the pivot point within the element's border-box: `holo::Center` (`50% 50%`), `holo::Start` (`0% 0%` top-left), `holo::End` (`100% 100%` bottom-right), or `holo::Stretch` (`50% 50%`). |
 
 Transforms compose hierarchically: transforming a parent `box` or `window` transforms all child shapes, borders, shadows, images, and text glyphs together as a single rigid coordinate space via `DrawList::pushTransform(Transform2D)`.
@@ -107,7 +114,21 @@ Style transition(
     TransitionProperty property,
     float durationSeconds,
     const EasingCurve& curve = EasingCurve(EasingKind::Ease)) const;
+
+Style transitionDelay(float delaySeconds) const;
+Style stagger(float delayPerSiblingSeconds) const;
+Style layoutTransition(
+    float durationSeconds,
+    const EasingCurve& curve = EasingCurve(EasingKind::EaseOut)) const;
+Style viewTransition(std::string_view groupName) const;
+Style startingStyle(const Style& initialStyle) const;
 ```
+
+- **Modern Motion Controls**:
+  - **`.startingStyle(initialStyle)`**: Sets initial mount-frame CSS `@starting-style` properties so nodes smoothly animate from `initialStyle` upon first appearance.
+  - **`.transitionDelay(seconds)` & `.stagger(perSiblingSeconds)`**: Delays transition starts uniformly or staggered across consecutive siblings (`index * perSiblingSeconds`).
+  - **`.layoutTransition(duration, curve)`**: FLIP-style automatic interpolation whenever a node's resolved position or size changes between frames.
+  - **`ui.setReducedMotion(bool)` / `holo::reducedMotion`**: Respects `prefers-reduced-motion` by collapsing animated transitions and keyframe animations immediately when enabled.
 
 - **Animated Channels**:
   - `TransitionProperty::Background` (`holo::Background`): Interpolates solid background colors, linear/radial gradient stop colors and angles, corner radii, and outer drop shadow offset/blur/spread/color.
@@ -155,12 +176,15 @@ Style Style::animation(
     float durationSeconds,
     int iterationCount = 1,
     const EasingCurve& curve = EasingCurve(EasingKind::EaseInOut)) const;
+
+Style Style::scrollDriven(const Keyframes& keyframesValue, float maxScrollRange = 0.0f) const;
 ```
 
 - **`keyframes().at(progress, frameStyle)`**: Adds a keyframe stop at normalized timeline position `progress` in `[0.0f, 1.0f]` (`0.0f` = `0%`, `0.5f` = `50%`, `1.0f` = `100%`). Stops are automatically sorted by ascending `progress`.
 - **`durationSeconds`**: Duration of a single cycle (`1.0f` = 1 second).
 - **`iterationCount`**: Number of cycles to play (`1` default), or `holo::Infinite` (`-1`) for continuous looping.
 - **`curve`**: Segment easing curve applied between consecutive keyframe stops (`holo::EaseInOut` default).
+- **`.scrollDriven(keyframes, maxScrollRange)`**: Drives the keyframe timeline strictly from the nearest enclosing scrollable container's normalized scroll offset `[0.0f, 1.0f]` (CSS `animation-timeline: scroll()`).
 
 ```cpp
 const auto pulse = holo::keyframes()
@@ -201,7 +225,7 @@ public:
 
 ## 6. Visual Effects: Glassmorphism, Filters & Opacity Groups
 
-HoloUI implements real GPU render-pass effects across all four backends (`OpenGLBackend`, `VulkanBackend`, `D3D11Backend`, `D3D12Backend`).
+HoloUI implements real GPU render-pass effects across the core `RenderPlanner` and optional adapters (`VulkanBackend`, `D3D11Backend`).
 
 ### Backdrop Blur (`.backdropBlur(radiusPixels)`)
 
@@ -217,8 +241,8 @@ const auto glassPanel = holo::style()
 ```
 
 #### How Backends Sample the Scene Backdrop
-- **OpenGL & Direct3D 11**: Automatically copy the active framebuffer / render target behind the UI—or sample a user-supplied scene texture if `backend.setBackdropTexture(texId)` was called.
-- **Vulkan & Direct3D 12**: Call `backend.setBackdropTexture(texId)` with a copy or resolve of your 3D scene's color buffer before rendering UI panels that blur the external 3D scene. Furthermore, when UI layers are nested or when `VulkanBackend::prepareFrame(cmd)` / `D3D12Backend::render(cmd, rtv)` executes offscreen passes, HoloUI composites the blurred texture cleanly with rounded SDF masking.
+- **Direct3D 11**: Automatically copies the active render target behind the UI—or samples a user-supplied scene texture if `backend.setBackdropTexture(texId)` was called.
+- **Vulkan**: Call `backend.setBackdropTexture(texId)` with a copy or resolve of your 3D scene's color buffer before rendering UI panels that blur the external 3D scene. Furthermore, when UI layers are nested or when `VulkanBackend::prepareFrame(cmd)` executes offscreen passes, HoloUI composites the blurred texture cleanly with rounded SDF masking.
 
 ### Element Filters (`.blur(...)`, `.brightness(...)`, `.grayscale(...)`) & Opacity Groups
 
@@ -232,15 +256,22 @@ struct LayerEffectParams {
     float blurRadius = 0.0f;
     float brightness = 1.0f;
     float grayscale = 0.0f;
+    float saturate = 1.0f;
+    float contrast = 1.0f;
+    float hueRotateDegrees = 0.0f;
+    float sepia = 0.0f;
+    float invert = 0.0f;
+    float maskFadeTop = 0.0f;
+    float maskFadeBottom = 0.0f;
+    ClipShape clipShape = ClipShape::None;
+    BlendMode blendMode = BlendMode::Normal;
 
     constexpr bool requiresIsolation(bool hasChildren) const;
 };
 ```
 
 Whenever a widget declares:
-- `.blur(r)` with `r > 0.01f`, **or**
-- `.brightness(b)` with `b != 1.0f`, **or**
-- `.grayscale(g)` with `g > 0.001f`, **or**
+- `.blur(r)` with `r > 0.01f`, `.brightness(b != 1.0f)`, `.grayscale(g > 0.001f)`, `.saturate(s != 1.0f)`, `.contrast(c != 1.0f)`, `.hueRotate(deg)`, `.sepia(s > 0.001f)`, `.invert(i > 0.001f)`, `.maskFade(top, bottom)`, `.clipCircle()` / `.clipPath(...)`, `.blendMode(...)`, **or**
 - `.opacity(a)` with `a < 0.999f` on a container that has child widgets (`requiresIsolation(true)`),
 
 `Context` automatically wraps the widget and its entire descendant subtree in a `DrawCommandKind::PushLayer` / `DrawCommandKind::PopLayer` pair:

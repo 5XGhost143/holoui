@@ -9,6 +9,8 @@
 #include "Drawing/DrawVertex.h"
 #include "Drawing/Shadow.h"
 #include "Drawing/ShapeStyle.h"
+#include "Icons/Icon.h"
+#include "Icons/SvgPath.h"
 #include "Geometry/CornerRadii.h"
 #include "Geometry/Rect.h"
 #include "Geometry/Transform2D.h"
@@ -19,6 +21,8 @@
 #include "Layout/LayoutNode.h"
 #include "Motion/Easing.h"
 #include "Motion/MotionEngine.h"
+#include "Rendering/RenderPlanner.h"
+#include "Shader/ShaderSources.h"
 #include "Style/ComputedStyle.h"
 #include "Style/LayoutTypes.h"
 #include "Style/Length.h"
@@ -32,10 +36,7 @@
 #include "Text/TrueTypeFont.h"
 #include "Text/Utf8.h"
 #include "Widgets/Widgets.h"
-
-#if defined(HOLO_HAS_OPENGL)
-#include "OpenGL/OpenGLBackend.h"
-#endif
+#include "Win32/Win32Platform.h"
 
 #if defined(HOLO_HAS_VULKAN)
 #include "Vulkan/VulkanBackend.h"
@@ -43,8 +44,4 @@
 
 #if defined(HOLO_HAS_D3D11)
 #include "D3D11/D3D11Backend.h"
-#endif
-
-#if defined(HOLO_HAS_D3D12)
-#include "D3D12/D3D12Backend.h"
 #endif

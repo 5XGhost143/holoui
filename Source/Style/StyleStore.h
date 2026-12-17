@@ -1,17 +1,33 @@
 #pragma once
 
 #include "Drawing/Color.h"
+#include "Memory/FlatMap.h"
 #include "Style/Length.h"
 #include "Style/Theme.h"
 
-#include <functional>
+#include <cstdint>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <vector>
 
 namespace holo {
 class StyleStore {
 public:
+    struct ColorEntry {
+        std::string_view name;
+        Color value;
+    };
+
+    struct LengthEntry {
+        std::string_view name;
+        Length value;
+    };
+
+    struct ThemePalette {
+        FlatMap<uint64_t, ColorEntry> colors;
+        FlatMap<uint64_t, LengthEntry> lengths;
+    };
+
     StyleStore();
 
     void setTheme(Theme theme);
@@ -20,6 +36,10 @@ public:
     void setColorVar(std::string_view name, const Color& color);
     void setColorVar(std::string_view name, std::string_view hex);
     void setLengthVar(std::string_view name, const Length& value);
+    void resetUserVars();
+
+    std::vector<std::string> colorVarNames() const;
+    std::vector<std::string> lengthVarNames() const;
 
     Color resolveColorVar(std::string_view name, const Color& fallback = Color()) const;
     float resolveLengthVar(
@@ -28,28 +48,10 @@ public:
         float fallbackPixels = 0.0f) const;
 
 private:
-    struct TransparentStringHash {
-        using is_transparent = void;
-
-        size_t operator()(std::string_view key) const {
-            return std::hash<std::string_view>{}(key);
-        }
-    };
-
-    using ColorMap = std::unordered_map<std::string, Color, TransparentStringHash, std::equal_to<>>;
-    using LengthMap = std::unordered_map<std::string, Length, TransparentStringHash, std::equal_to<>>;
-
-    struct ThemePalette {
-        ColorMap colors;
-        LengthMap lengths;
-    };
-
-    void populateThemeDefaults();
+    const ThemePalette& activeDefaults() const;
 
     Theme _theme = Theme::Dark;
-    ThemePalette _darkDefaults;
-    ThemePalette _lightDefaults;
-    ColorMap _userColors;
-    LengthMap _userLengths;
+    FlatMap<uint64_t, ColorEntry> _userColors;
+    FlatMap<uint64_t, LengthEntry> _userLengths;
 };
 }

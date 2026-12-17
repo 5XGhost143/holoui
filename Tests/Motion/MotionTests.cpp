@@ -132,3 +132,80 @@ HOLO_TEST(Evaluate_WhenOverdampedSpringDampingIncreases_SlowsApproachAppropriate
     HOLO_EXPECT_NEAR(moderatelyOverdamped.evaluate(1.0f), 1.0f, 0.001f);
     HOLO_EXPECT_NEAR(heavilyOverdamped.evaluate(1.0f), 1.0f, 0.001f);
 }
+
+HOLO_TEST(Step_WhenStartingStyleStaggerAndReducedMotionUsed_InterpolatesOrSnapsCorrectly) {
+    holo::Context ui;
+
+    const auto animatedCard = holo::style()
+        .width(100)
+        .height(40)
+        .opacity(1.0f)
+        .startingStyle(holo::style().opacity(0.0f))
+        .transition(0.4f, holo::Linear)
+        .stagger(0.2f);
+
+    ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, 0.05f);
+    holo::box(holo::style().flex(holo::Column));
+    holo::box(animatedCard);
+    holo::end();
+    holo::box(animatedCard);
+    holo::end();
+    holo::end();
+    ui.endFrame();
+
+    const holo::LayoutNode& firstInitial = ui.layout().node(1);
+    const holo::LayoutNode& secondInitial = ui.layout().node(2);
+    HOLO_EXPECT_NEAR(firstInitial.computed.opacity, 0.125f, 0.02f);
+    HOLO_EXPECT_NEAR(secondInitial.computed.opacity, 0.0f, 0.02f);
+
+    ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, 0.15f);
+    holo::box(holo::style().flex(holo::Column));
+    holo::box(animatedCard);
+    holo::end();
+    holo::box(animatedCard);
+    holo::end();
+    holo::end();
+    ui.endFrame();
+
+    HOLO_EXPECT_NEAR(ui.layout().node(1).computed.opacity, 0.5f, 0.02f);
+    HOLO_EXPECT_NEAR(ui.layout().node(2).computed.opacity, 0.0f, 0.02f);
+
+    ui.setReducedMotion(true);
+    ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, 0.05f);
+    holo::box(holo::style().flex(holo::Column));
+    holo::box(animatedCard);
+    holo::end();
+    holo::box(animatedCard);
+    holo::end();
+    holo::end();
+    ui.endFrame();
+
+    HOLO_EXPECT_NEAR(ui.layout().node(2).computed.opacity, 1.0f, 0.01f);
+}
+
+HOLO_TEST(Step_WhenScrollDrivenAnimationActive_FollowsScrollContainerProgress) {
+    holo::Context ui;
+    const auto fadeOnScroll = holo::keyframes()
+        .at(0.0f, holo::style().opacity(0.2f))
+        .at(1.0f, holo::style().opacity(1.0f));
+
+    auto runFrame = [&](float scrollDelta) -> float {
+        if (scrollDelta != 0.0f) {
+            ui.addScroll(0.0f, scrollDelta);
+        }
+        ui.beginFrame(400.0f, 300.0f, 40.0f, 40.0f, false, 0.016f);
+        holo::box(holo::style().width(200).height(100).overflow(holo::Scroll));
+        holo::box(holo::style().width(180).height(200).scrollDriven(fadeOnScroll));
+        holo::end();
+        holo::box(holo::style().width(180).height(100));
+        holo::end();
+        holo::end();
+        ui.endFrame();
+        return ui.layout().node(1).computed.opacity;
+    };
+
+    const float atTop = runFrame(0.0f);
+    const float halfway = runFrame(-2.5f);
+    HOLO_EXPECT_NEAR(atTop, 0.2f, 0.02f);
+    HOLO_EXPECT(halfway > 0.4f && halfway < 0.9f);
+}

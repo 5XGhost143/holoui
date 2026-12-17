@@ -26,14 +26,15 @@ HOLO_TEST(BeginAndEndFrame_WhenExecuted_UpdatesLifecycleAndResetsDrawList) {
 }
 
 HOLO_TEST(PlatformCapabilities_OnActivePlatform_EnablesExpectedBackends) {
-    HOLO_EXPECT(holo::PlatformCapabilities::hasOpenGL());
+#if defined(HOLO_HAS_VULKAN)
     HOLO_EXPECT(holo::PlatformCapabilities::hasVulkan());
-#if defined(_WIN32)
+#else
+    HOLO_EXPECT(!holo::PlatformCapabilities::hasVulkan());
+#endif
+#if defined(HOLO_HAS_D3D11)
     HOLO_EXPECT(holo::PlatformCapabilities::hasD3D11());
-    HOLO_EXPECT(holo::PlatformCapabilities::hasD3D12());
 #else
     HOLO_EXPECT(!holo::PlatformCapabilities::hasD3D11());
-    HOLO_EXPECT(!holo::PlatformCapabilities::hasD3D12());
 #endif
 }
 
@@ -77,4 +78,103 @@ HOLO_TEST(HitTesting_WhenHigherZIndexPanelOverlapsButton_BlocksClicksOnCoveredBu
     runGui(60.0f, 40.0f, true, false);
     runGui(60.0f, 40.0f, false, false);
     HOLO_EXPECT(coveredClicks == 1);
+}
+
+HOLO_TEST(PointerEvents_WhenDisabledOnOverlay_AllowsClicksOnUnderlyingButton) {
+    holo::Context ui;
+    int clicks = 0;
+
+    auto runGui = [&](float mx, float my, bool down) {
+        ui.beginFrame(400.0f, 300.0f, mx, my, down);
+        if (holo::button(
+                "Target",
+                holo::style()
+                    .position(holo::Absolute)
+                    .left(20)
+                    .top(20)
+                    .width(120)
+                    .height(40))) {
+            clicks += 1;
+        }
+        holo::box(
+            holo::style()
+                .position(holo::Absolute)
+                .left(0)
+                .top(0)
+                .width(250)
+                .height(200)
+                .zIndex(20)
+                .pointerEvents(false)
+                .background(holo::rgba(0, 0, 0, 0.1f)));
+        holo::end();
+        ui.endFrame();
+    };
+
+    runGui(60.0f, 40.0f, false);
+    runGui(60.0f, 40.0f, true);
+    runGui(60.0f, 40.0f, false);
+    HOLO_EXPECT(clicks == 1);
+}
+
+HOLO_TEST(IdScopesClipboardAndShortcuts_WhenScopedAndTyping_IsolatesIdsAndProtectsInput) {
+    holo::Context ui;
+    std::string clipStore = "pasted";
+    ui.setClipboardCallbacks({
+        [&]() { return clipStore; },
+        [&](std::string_view textVal) { clipStore = std::string(textVal); }
+    });
+
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+    holo::pushId(1);
+    const uint64_t idA = ui.nextWidgetId("Delete##row");
+    holo::popId();
+    holo::pushId(2);
+    const uint64_t idB = ui.nextWidgetId("Delete##row");
+    holo::popId();
+    HOLO_EXPECT(idA != idB);
+    HOLO_EXPECT(ui.visibleLabel("Delete##row") == "Delete");
+
+    ui.writeClipboard("clipboard-ok");
+    HOLO_EXPECT(ui.readClipboard() == "clipboard-ok");
+    ui.endFrame();
+
+    ui.setModifiers(false, true, false);
+    ui.setKey(holo::Key::K, true);
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+    HOLO_EXPECT(holo::shortcut(holo::Key::K, true));
+    HOLO_EXPECT(!holo::shortcut(holo::Key::K, false));
+    ui.endFrame();
+    ui.setKey(holo::Key::K, false);
+    ui.setModifiers(false, false, false);
+}
+
+HOLO_TEST(WindowChromeAndUiDevMode_WhenDefaultOffOrEnabled_GatesDevToolsAndHitsTitleBar) {
+    holo::Context ui;
+    HOLO_EXPECT(!ui.uiDevMode());
+
+    ui.beginFrame(800.0f, 600.0f, 100.0f, 18.0f, false);
+    const holo::TitleBarActions actions = holo::titleBar("Holo App");
+    HOLO_EXPECT(!actions.closeClicked);
+    holo::showInspector();
+    holo::debugMetrics();
+    holo::devThemeEditor();
+    ui.endFrame();
+
+    const size_t baseNodeCount = ui.layout().nodes().size();
+    HOLO_EXPECT(ui.wantsWindowDrag(100.0f, 18.0f));
+    HOLO_EXPECT(ui.hitTestWindowChrome(780.0f, 18.0f) == holo::WindowHitZone::CloseButton);
+
+    ui.setUiDevMode(true);
+    HOLO_EXPECT(ui.uiDevMode());
+    ui.beginFrame(800.0f, 600.0f, 100.0f, 18.0f, false);
+    holo::titleBar("Holo App");
+    holo::showInspector();
+    holo::debugMetrics();
+    holo::devThemeEditor();
+    ui.endFrame();
+
+    HOLO_EXPECT(ui.layout().nodes().size() > baseNodeCount + 5);
+
+    ui.setTheme(holo::Nord);
+    HOLO_EXPECT(ui.styleStore().resolveColorVar("bg") == holo::Color::fromHex("#2e3440"));
 }

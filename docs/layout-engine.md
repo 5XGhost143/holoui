@@ -77,6 +77,8 @@ inline constexpr AlignMode Center = AlignMode::Center;
 | `.columnGap(len)` | `column-gap` | `0px` | Horizontal spacing between columns or row items. |
 | `.justify(mode)` | `justify-content` | `Start` | Distributes remaining free space along the main axis (`Start`, `Center`, `End`, `SpaceBetween`, `SpaceAround`, `SpaceEvenly`). |
 | `.align(mode)` | `align-items` | `Stretch` | Aligns items along the cross axis (`Stretch` expands items without an explicit cross size to fill the line's cross size; `Start`, `Center`, `End` preserve intrinsic cross size). |
+| `.placeItems(align)` / `.placeContent(justify)` | `place-items` / `place-content` | - | Shorthands setting alignment and distribution cleanly. |
+| `.divide(width, color)` | Tailwind `divide-x` / `divide-y` | unset | Automatically draws divider hairlines between consecutive visible children along the container's axis. |
 | `.wrap(enabled)` | `flex-wrap: wrap` | `false` | When `true`, breaks items onto multiple flex lines whenever adding the next item would exceed the container's main-axis content size. |
 
 | Child Item Method | CSS Equivalent | Default | Description |
@@ -148,6 +150,8 @@ GridTemplate repeat(AutoFillTag, const GridTrack& track);
 | --- | --- | --- |
 | `.grid(holo::repeat(3, holo::fr(1)))` | `display: grid; grid-template-columns: repeat(3, 1fr)` | Creates a 3-column equal-width grid. |
 | `.grid(holo::repeat(holo::AutoFill, holo::minmax(200, holo::fr(1))))` | `grid-template-columns: repeat(auto-fill, minmax(200px, 1fr))` | Automatically computes how many `>= 200px` columns fit inside the container width (accounting for `columnGap`) and stretches them equally to fill remaining space. |
+| `.grid(holo::repeat(holo::AutoFit, holo::minmax(200, holo::fr(1))))` | `grid-template-columns: repeat(auto-fit, minmax(200px, 1fr))` | Fits as many columns as available and collapses unused trailing tracks. |
+| `.gridAutoFlowDense(true)` | `grid-auto-flow: dense` | Packs smaller grid items into earlier unoccupied gaps left by wide spans. |
 | `.grid(GridTemplate{tracks})` | `grid-template-columns: 240px 1fr 2fr` | Custom mixed track vector (combine `GridTrack{TrackUnit::Fixed, 240, 240, 0}` with `holo::fr(1)` and `holo::fr(2)`). |
 | `.grid(holo::Subgrid)` | `grid-template-columns: subgrid` | Inherits the resolved column track offsets and widths spanned by this child directly from its parent Grid container. |
 | `.gridGap(len)` | `gap` / `grid-gap` | Sets both row and column gap between grid cells. |
@@ -182,11 +186,13 @@ holo::end();
 ```cpp
 enum class PositionMode : uint8_t {
     Relative = 0,
-    Absolute = 1
+    Absolute = 1,
+    Sticky = 2
 };
 
 inline constexpr PositionMode Relative = PositionMode::Relative;
 inline constexpr PositionMode Absolute = PositionMode::Absolute;
+inline constexpr PositionMode Sticky = PositionMode::Sticky;
 
 enum class OverflowMode : uint8_t {
     Visible = 0,
@@ -202,17 +208,17 @@ inline constexpr OverflowMode Scroll = OverflowMode::Scroll;
 ### Positioning Semantics
 
 - **`PositionMode::Relative` (default)**: Participates in normal Flexbox or Grid flow. If `top`, `left`, `right`, or `bottom` are specified on a `Relative` element, they offset the element visually from its normal flow slot (`top` beats `bottom`; `left` beats `right`).
-- **`PositionMode::Absolute`**: Removes the element from normal Flexbox/Grid flow so sibling items ignore it. Anchors directly against the **parent container's border-box** (or the viewport if declared at the root level):
-  - Setting both `.left(L)` and `.right(R)` without an explicit `.width(...)` stretches width to `parentWidth - L - R`.
-  - Setting `.right(R)` alone right-aligns the element's intrinsic or explicit width `R` pixels from the parent's right edge.
-  - Setting `.top(T)` and `.bottom(B)` behaves identically on the vertical axis.
-- **`.zIndex(int layerIndex)`**: Controls paint and hit-test stacking order among siblings (`0` default). Higher `zIndex` values paint on top of lower `zIndex` values; equal `zIndex` values paint in declaration order.
+- **`PositionMode::Absolute`**: Removes the element from normal Flexbox/Grid flow so sibling items ignore it. Anchors directly against the **parent container's border-box** (or the viewport if declared at the root level). Supports `.inset(v)`, `.insetInline(h)`, and `.insetBlock(v)`.
+- **`PositionMode::Sticky` (`.sticky()`)**: Participates in normal flow and pins smoothly to `.top(...)` / `.left(...)` within its scrollable ancestor bounds during scroll.
+- **Anchor Positioning (`.anchorName(id)`, `.positionAnchor(target)`, `.positionArea(vertical, horizontal)`)**: Pins tooltips, dropdowns, and popovers relative to another named node's resolved `borderBox` with automatic viewport edge flipping and clamping.
+- **`.zIndex(int layerIndex)` & `.pointerEvents(bool)`**: Controls paint and hit-test stacking order among siblings; setting `.pointerEvents(false)` makes overlays click-through.
 
-### Overflow & Clipping Semantics
+### Overflow, Scroll & Interaction Semantics
 
 - **`OverflowMode::Visible` (default)**: Descendants and shadows extending outside the container's border-box remain visible.
 - **`OverflowMode::Hidden`**: Intersects the hardware scissor clip rectangle with the container's border-box for all descendants.
-- **`OverflowMode::Scroll`**: Clips descendants to the container's border-box, suppresses automatic `flexShrink` compression along the scroll axis, computes `contentExtent` and `maxScroll`, offsets child positions by `-scrollOffset`, and accepts mouse-wheel scrolling (with optional `.smoothScroll(true)`).
+- **`OverflowMode::Scroll`**: Clips descendants to the container's border-box, suppresses automatic `flexShrink` compression along the scroll axis, computes `contentExtent` and `maxScroll`, offsets child positions by `-scrollOffset`, and accepts mouse-wheel scrolling (with `.smoothScroll(true)`, `.scrollSnap(ScrollSnapType)`, `.scrollSnapAlign(AlignMode)`, `.overscrollContain(true)`, `.scrollbarWidth(px)`, `.scrollbarColor(color)`, and `.scrollbarGutterStable(true)`).
+- **`.objectFit(ObjectFit)` & `.userSelect(bool)`**: Controls media aspect containment (`Fill`, `Contain`, `Cover`) on `holo::image(...)` and text selection permission.
 
 ---
 

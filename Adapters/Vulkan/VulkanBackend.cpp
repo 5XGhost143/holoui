@@ -12,21 +12,13 @@
 
 namespace holo {
 namespace {
-constexpr float kMinBlurRadius = 0.01f;
-constexpr float kBlurHaloFactor = 2.0f;
 constexpr uint32_t kMaxDescriptorSets = 512;
 
-struct EffectVertex {
-    Vec2 position;
-    Vec2 uv;
-};
-
-struct EffectPushData {
-    float viewportAndPad[4];
-    float modeAndStep[4];
-    float colorAdjust[4];
-    float maskBox[4];
-    float maskRadii[4];
+enum class ActiveVulkanPipeline : uint8_t {
+    None = 0,
+    Ui = 1,
+    EffectBlur = 2,
+    EffectComposite = 3
 };
 
 VkShaderModule createVkShaderModule(VkDevice device, const uint8_t* bytes, size_t byteSize) {
@@ -71,6 +63,9 @@ void transitionImageLayout(
     VkAccessFlags dstAccess,
     VkPipelineStageFlags srcStage,
     VkPipelineStageFlags dstStage) {
+    if (oldLayout == newLayout) {
+        return;
+    }
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.oldLayout = oldLayout;
@@ -89,22 +84,8 @@ void transitionImageLayout(
     vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
-void writeQuadVertices(
-    const Rect& screenRect,
-    const Vec2& uvMin,
-    const Vec2& uvMax,
-    EffectVertex* dst) {
-    const float x0 = screenRect.x;
-    const float y0 = screenRect.y;
-    const float x1 = screenRect.right();
-    const float y1 = screenRect.bottom();
-
-    dst[0] = EffectVertex{Vec2(x0, y0), Vec2(uvMin.x, uvMin.y)};
-    dst[1] = EffectVertex{Vec2(x1, y0), Vec2(uvMax.x, uvMin.y)};
-    dst[2] = EffectVertex{Vec2(x1, y1), Vec2(uvMax.x, uvMax.y)};
-    dst[3] = EffectVertex{Vec2(x0, y0), Vec2(uvMin.x, uvMin.y)};
-    dst[4] = EffectVertex{Vec2(x1, y1), Vec2(uvMax.x, uvMax.y)};
-    dst[5] = EffectVertex{Vec2(x0, y1), Vec2(uvMin.x, uvMax.y)};
+VkDeviceSize bytesPerPixelForVkFormat(VkFormat format) {
+    return format == VK_FORMAT_R8_UNORM ? 1u : 4u;
 }
 }
 
@@ -128,6 +109,7 @@ VulkanBackend::VulkanBackend(
 
 VulkanBackend::VulkanBackend(Context& context, const VulkanBackendInfo& info)
     : _context(context), _info(info) {
+    _info.framesInFlight = std::max<uint32_t>(1u, _info.framesInFlight);
     _isInitialized = initializeResources();
 }
 
@@ -139,44 +121,42 @@ bool VulkanBackend::isValid() const {
     return _isInitialized;
 }
 
+size_t VulkanBackend::allocatedMemoryBlockCount() const {
+    return _allocator.blockCount();
+}
+
 void VulkanBackend::setBackdropTexture(TextureId textureId) {
     _backdropTextureId = textureId;
 }
 
 TextureId VulkanBackend::createTextureRgba8(int width, int height, const uint8_t* pixels) {
-    if (!_isInitialized || width <= 0 || height <= 0 || pixels == nullptr ||
-        _info.graphicsQueue == VK_NULL_HANDLE) {
+    if (!_isInitialized || width <= 0 || height <= 0 || pixels == nullptr) {
         return kNoTexture;
     }
 
-    struct UploadPayload {
-        VulkanBackend* self;
-        TextureResource* tex;
-        int w;
-        int h;
-        const uint8_t* data;
-        BufferResource staging;
-        bool ok;
-    };
-
     TextureResource tex;
-    UploadPayload payload{this, &tex, width, height, pixels, BufferResource{}, false};
+    if (!createOwnedTexture(
+            tex,
+            width,
+            height,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            false)) {
+        return kNoTexture;
+    }
 
-    const bool ran = executeImmediateCommands(
-        [](VkCommandBuffer cmd, void* ptr) {
-            auto* p = static_cast<UploadPayload*>(ptr);
-            p->ok = p->self->uploadTexturePixels(cmd, *p->tex, p->w, p->h, p->data, p->staging, false);
-        },
-        &payload);
-
-    destroyBuffer(payload.staging);
-    if (!ran || !payload.ok) {
+    BufferResource staging;
+    const VkDeviceSize byteCount = static_cast<VkDeviceSize>(width) *
+        static_cast<VkDeviceSize>(height) * 4u;
+    if (!ensureBufferCapacity(staging, byteCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)) {
         destroyTextureResource(tex);
         return kNoTexture;
     }
+    std::memcpy(staging.allocation.mapped, pixels, static_cast<size_t>(byteCount));
 
     const TextureId assigned = _nextTextureId++;
     _userTextures[assigned] = tex;
+    _pendingUploads.push_back(PendingTextureUpload{assigned, staging});
     return assigned;
 }
 
@@ -195,6 +175,7 @@ TextureId VulkanBackend::registerExternalTexture(VkImageView imageView, VkSample
     TextureResource external;
     external.view = imageView;
     external.descriptorSet = desc;
+    external.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     external.ownsImage = false;
 
     const TextureId assigned = _nextTextureId++;
@@ -205,6 +186,14 @@ TextureId VulkanBackend::registerExternalTexture(VkImageView imageView, VkSample
 void VulkanBackend::destroyTexture(TextureId textureId) {
     if (!_isInitialized || textureId == kNoTexture) {
         return;
+    }
+    for (auto it = _pendingUploads.begin(); it != _pendingUploads.end();) {
+        if (it->textureId == textureId) {
+            retireBuffer(it->staging);
+            it = _pendingUploads.erase(it);
+        } else {
+            ++it;
+        }
     }
     const auto it = _userTextures.find(textureId);
     if (it != _userTextures.end()) {
@@ -243,26 +232,59 @@ void VulkanBackend::prepareFrame(VkCommandBuffer transferAndOffscreenCmd) {
         return;
     }
 
-    _frameSlot = (_frameSlot + 1) % kFramesInFlight;
+    RenderPlannerOptions planOptions;
+    planOptions.flipFramebufferUvY = false;
+    planOptions.supportsMainTargetCopy = false;
+    planOptions.deferMainTargetEffects = true;
+    planOptions.hasUserBackdrop = _backdropTextureId != kNoTexture;
+    planOptions.userBackdropBottomLeftOrigin = false;
+    RenderPlanner::build(drawList, _context.fontAtlas(), viewport, planOptions, _renderPlan);
+
+    if (_renderPlan.steps.empty()) {
+        return;
+    }
+
+    const size_t ringCount = static_cast<size_t>(_info.framesInFlight);
+    _frameSlot = (_frameSlot + 1) % ringCount;
     flushRetiredSlot(_frameSlot);
 
-    const auto vertices = drawList.vertices();
-    const auto indices = drawList.indices();
-
-    if (!vertices.empty()) {
-        if (ensureBufferCapacity(
-                _vertexBuffers[_frameSlot],
-                vertices.size_bytes(),
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
-            std::memcpy(_vertexBuffers[_frameSlot].mapped, vertices.data(), vertices.size_bytes());
+    if (_vertexBufferHashes[_frameSlot] != _renderPlan.geometryHash || _renderPlan.geometryHash == 0) {
+        if (!_renderPlan.uiVertices.empty()) {
+            if (ensureBufferCapacity(
+                    _vertexBuffers[_frameSlot],
+                    _renderPlan.uiVertices.size_bytes(),
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+                std::memcpy(
+                    _vertexBuffers[_frameSlot].allocation.mapped,
+                    _renderPlan.uiVertices.data(),
+                    _renderPlan.uiVertices.size_bytes());
+            }
         }
+        if (!_renderPlan.uiIndices.empty()) {
+            if (ensureBufferCapacity(
+                    _indexBuffers[_frameSlot],
+                    _renderPlan.uiIndices.size_bytes(),
+                    VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+                std::memcpy(
+                    _indexBuffers[_frameSlot].allocation.mapped,
+                    _renderPlan.uiIndices.data(),
+                    _renderPlan.uiIndices.size_bytes());
+            }
+        }
+        _vertexBufferHashes[_frameSlot] = _renderPlan.geometryHash;
     }
-    if (!indices.empty()) {
+
+    if (!_renderPlan.effectVertices.empty()) {
+        const VkDeviceSize effBytes = static_cast<VkDeviceSize>(_renderPlan.effectVertices.size()) *
+            sizeof(EffectVertex);
         if (ensureBufferCapacity(
-                _indexBuffers[_frameSlot],
-                indices.size_bytes(),
-                VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
-            std::memcpy(_indexBuffers[_frameSlot].mapped, indices.data(), indices.size_bytes());
+                _effectQuadBuffers[_frameSlot],
+                effBytes,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+            std::memcpy(
+                _effectQuadBuffers[_frameSlot].allocation.mapped,
+                _renderPlan.effectVertices.data(),
+                static_cast<size_t>(effBytes));
         }
     }
 
@@ -273,11 +295,16 @@ void VulkanBackend::prepareFrame(VkCommandBuffer transferAndOffscreenCmd) {
             _whiteTexture,
             1,
             1,
+            VK_FORMAT_R8G8B8A8_UNORM,
             px,
             _whiteStagingBuffer);
     }
+    flushPendingUploads(transferAndOffscreenCmd);
     syncFontAtlas(transferAndOffscreenCmd, _stagingBuffers[_frameSlot]);
-    recordOffscreenPasses(transferAndOffscreenCmd);
+
+    if (ensureOffscreenTargets()) {
+        recordOffscreenSteps(transferAndOffscreenCmd);
+    }
     _preparedFrameIndex = _context.frameIndex();
 }
 
@@ -302,19 +329,46 @@ void VulkanBackend::render(VkCommandBuffer commandBuffer) {
         }
     }
 
-    const int viewportWidth = static_cast<int>(std::lround(viewport.x));
-    const int viewportHeight = static_cast<int>(std::lround(viewport.y));
+    if (_renderPlan.steps.empty()) {
+        return;
+    }
+
+    const int viewportWidth = _renderPlan.viewportWidth;
+    const int viewportHeight = _renderPlan.viewportHeight;
 
     VkViewport vkViewport{};
     vkViewport.x = 0.0f;
     vkViewport.y = 0.0f;
-    vkViewport.width = viewport.x;
-    vkViewport.height = viewport.y;
+    vkViewport.width = static_cast<float>(viewportWidth);
+    vkViewport.height = static_cast<float>(viewportHeight);
     vkViewport.minDepth = 0.0f;
     vkViewport.maxDepth = 1.0f;
     vkCmdSetViewport(commandBuffer, 0, 1, &vkViewport);
 
-    auto bindUiMainPipeline = [&]() {
+    ActiveVulkanPipeline activePipeline = ActiveVulkanPipeline::None;
+    VkDescriptorSet lastDescriptor = VK_NULL_HANDLE;
+    uint32_t currentTarget = kMainRenderTarget;
+
+    auto resolveDescriptor = [&](uint32_t targetIdx) -> VkDescriptorSet {
+        if (targetIdx == kUserBackdropTarget) {
+            if (_backdropTextureId != kNoTexture) {
+                const auto it = _userTextures.find(_backdropTextureId);
+                if (it != _userTextures.end()) {
+                    return it->second.descriptorSet;
+                }
+            }
+            return _whiteTexture.descriptorSet;
+        }
+        if (targetIdx == kMainRenderTarget || targetIdx - 1 >= _offscreenTargets.size()) {
+            return _whiteTexture.descriptorSet;
+        }
+        return _offscreenTargets[targetIdx - 1].color.descriptorSet;
+    };
+
+    auto ensureUiPipeline = [&]() {
+        if (activePipeline == ActiveVulkanPipeline::Ui) {
+            return;
+        }
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, _uiPipeline);
         const float pushViewport[2] = {viewport.x, viewport.y};
         vkCmdPushConstants(
@@ -335,272 +389,155 @@ void VulkanBackend::render(VkCommandBuffer commandBuffer) {
                 0,
                 VK_INDEX_TYPE_UINT32);
         }
+        activePipeline = ActiveVulkanPipeline::Ui;
+        lastDescriptor = VK_NULL_HANDLE;
     };
 
-    bindUiMainPipeline();
-
-    BufferResource& quadBuf = _effectQuadBuffers[_frameSlot];
-    VkDeviceSize mainQuadOffset = quadBuf.capacity / 2;
-
-    int layerDepth = 0;
-    size_t popCursor = 0;
-    size_t backdropCursor = 0;
-
-    for (const DrawCommand& command : drawList.commands()) {
-        if (command.kind == DrawCommandKind::PushLayer) {
-            layerDepth += 1;
+    for (const RenderStep& step : _renderPlan.steps) {
+        if (step.kind == RenderStepKind::BeginTarget) {
+            currentTarget = step.targetIndex;
             continue;
         }
 
-        if (command.kind == DrawCommandKind::PopLayer) {
-            if (layerDepth > 0) {
-                layerDepth -= 1;
-            }
-            const size_t popIdx = popCursor++;
-            if (layerDepth > 0 || popIdx >= _preparedPopLayers.size()) {
+        if (currentTarget != kMainRenderTarget) {
+            continue;
+        }
+
+        if (step.kind == RenderStepKind::DrawBatch) {
+            if (step.indexCount == 0) {
                 continue;
             }
-
-            const PreparedPopLayer& prepared = _preparedPopLayers[popIdx];
-            if (prepared.descriptor == VK_NULL_HANDLE) {
-                continue;
-            }
-
-            const Rect fullViewport(0.0f, 0.0f, viewport.x, viewport.y);
-            const Rect compositeBounds = prepared.params.bounds.isEmpty()
-                ? fullViewport
-                : prepared.params.bounds.intersect(fullViewport);
-
             VkRect2D scissor{};
-            if (!compositeBounds.isEmpty() &&
-                computeScissorRect(command.clipRect, viewportWidth, viewportHeight, scissor) &&
-                mainQuadOffset + sizeof(EffectVertex) * 6 <= quadBuf.capacity) {
-                vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+            if (!computeScissorRect(step.clipRect, viewportWidth, viewportHeight, scissor)) {
+                continue;
+            }
+            ensureUiPipeline();
+            vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
-                const float invW = 1.0f / viewport.x;
-                const float invH = 1.0f / viewport.y;
-                auto* dstVerts = reinterpret_cast<EffectVertex*>(
-                    static_cast<uint8_t*>(quadBuf.mapped) + mainQuadOffset);
-                writeQuadVertices(
-                    compositeBounds,
-                    Vec2(compositeBounds.x * invW, compositeBounds.y * invH),
-                    Vec2(compositeBounds.right() * invW, compositeBounds.bottom() * invH),
-                    dstVerts);
+            VkDescriptorSet texDesc = _whiteTexture.descriptorSet;
+            if (step.textureId == kFontAtlasTexture) {
+                if (_fontAtlasTexture.descriptorSet != VK_NULL_HANDLE) {
+                    texDesc = _fontAtlasTexture.descriptorSet;
+                }
+            } else if (step.textureId != kNoTexture) {
+                const auto it = _userTextures.find(step.textureId);
+                if (it != _userTextures.end() && it->second.descriptorSet != VK_NULL_HANDLE) {
+                    texDesc = it->second.descriptorSet;
+                }
+            }
+            if (texDesc != VK_NULL_HANDLE && lastDescriptor != texDesc) {
+                vkCmdBindDescriptorSets(
+                    commandBuffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    _uiPipelineLayout,
+                    0,
+                    1,
+                    &texDesc,
+                    0,
+                    nullptr);
+                lastDescriptor = texDesc;
+            }
+            vkCmdDrawIndexed(commandBuffer, step.indexCount, 1, step.indexOffset, 0, 0);
+            continue;
+        }
 
-                EffectPushData push{};
-                push.viewportAndPad[0] = viewport.x;
-                push.viewportAndPad[1] = viewport.y;
-                push.modeAndStep[0] = 1.0f;
-                push.colorAdjust[0] = prepared.params.brightness;
-                push.colorAdjust[1] = prepared.params.grayscale;
-                push.colorAdjust[2] = prepared.params.opacity;
-                push.colorAdjust[3] = 0.0f;
+        if (step.kind == RenderStepKind::EffectQuad) {
+            if (_effectQuadBuffers[_frameSlot].buffer == VK_NULL_HANDLE) {
+                continue;
+            }
+            VkRect2D scissor{};
+            if (!computeScissorRect(step.clipRect, viewportWidth, viewportHeight, scissor)) {
+                continue;
+            }
+            VkDescriptorSet srcDesc = resolveDescriptor(step.sourceTargetIndex);
+            if (srcDesc == VK_NULL_HANDLE) {
+                continue;
+            }
 
+            if (activePipeline != ActiveVulkanPipeline::EffectComposite) {
                 vkCmdBindPipeline(
                     commandBuffer,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
                     _effectCompositeMainPipeline);
-                vkCmdPushConstants(
-                    commandBuffer,
-                    _effectPipelineLayout,
-                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                    0,
-                    sizeof(EffectPushData),
-                    &push);
+                activePipeline = ActiveVulkanPipeline::EffectComposite;
+                lastDescriptor = VK_NULL_HANDLE;
+            }
+
+            vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+            vkCmdPushConstants(
+                commandBuffer,
+                _effectPipelineLayout,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0,
+                sizeof(EffectConstants),
+                &step.effectConstants);
+            if (lastDescriptor != srcDesc) {
                 vkCmdBindDescriptorSets(
                     commandBuffer,
                     VK_PIPELINE_BIND_POINT_GRAPHICS,
                     _effectPipelineLayout,
                     0,
                     1,
-                    &prepared.descriptor,
+                    &srcDesc,
                     0,
                     nullptr);
-                vkCmdBindVertexBuffers(commandBuffer, 0, 1, &quadBuf.buffer, &mainQuadOffset);
-                vkCmdDraw(commandBuffer, 6, 1, 0, 0);
-                mainQuadOffset += sizeof(EffectVertex) * 6;
-                bindUiMainPipeline();
+                lastDescriptor = srcDesc;
             }
-            continue;
+            const VkDeviceSize quadOffset = static_cast<VkDeviceSize>(step.effectVertexOffset) *
+                sizeof(EffectVertex);
+            vkCmdBindVertexBuffers(
+                commandBuffer,
+                0,
+                1,
+                &_effectQuadBuffers[_frameSlot].buffer,
+                &quadOffset);
+            vkCmdDraw(commandBuffer, 6, 1, 0, 0);
         }
-
-        if (command.kind == DrawCommandKind::BackdropBlur) {
-            const size_t bdIdx = backdropCursor++;
-            if (layerDepth > 0 || bdIdx >= _preparedBackdropDescriptors.size()) {
-                continue;
-            }
-            VkDescriptorSet blurredDesc = _preparedBackdropDescriptors[bdIdx];
-            if (blurredDesc == VK_NULL_HANDLE) {
-                continue;
-            }
-
-            const Rect& box = command.effect.bounds;
-            VkRect2D scissor{};
-            if (computeScissorRect(command.clipRect, viewportWidth, viewportHeight, scissor) &&
-                mainQuadOffset + sizeof(EffectVertex) * 6 <= quadBuf.capacity) {
-                vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
-
-                const float invW = 1.0f / viewport.x;
-                const float invH = 1.0f / viewport.y;
-                auto* dstVerts = reinterpret_cast<EffectVertex*>(
-                    static_cast<uint8_t*>(quadBuf.mapped) + mainQuadOffset);
-                writeQuadVertices(
-                    box,
-                    Vec2(box.x * invW, box.y * invH),
-                    Vec2(box.right() * invW, box.bottom() * invH),
-                    dstVerts);
-
-                EffectPushData push{};
-                push.viewportAndPad[0] = viewport.x;
-                push.viewportAndPad[1] = viewport.y;
-                push.modeAndStep[0] = 1.0f;
-                push.colorAdjust[0] = 1.0f;
-                push.colorAdjust[1] = 0.0f;
-                push.colorAdjust[2] = 1.0f;
-                push.colorAdjust[3] = 1.0f;
-                push.maskBox[0] = box.x + box.width * 0.5f;
-                push.maskBox[1] = box.y + box.height * 0.5f;
-                push.maskBox[2] = box.width * 0.5f;
-                push.maskBox[3] = box.height * 0.5f;
-                push.maskRadii[0] = command.effect.radii.topLeft;
-                push.maskRadii[1] = command.effect.radii.topRight;
-                push.maskRadii[2] = command.effect.radii.bottomRight;
-                push.maskRadii[3] = command.effect.radii.bottomLeft;
-
-                vkCmdBindPipeline(
-                    commandBuffer,
-                    VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    _effectCompositeMainPipeline);
-                vkCmdPushConstants(
-                    commandBuffer,
-                    _effectPipelineLayout,
-                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                    0,
-                    sizeof(EffectPushData),
-                    &push);
-                vkCmdBindDescriptorSets(
-                    commandBuffer,
-                    VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    _effectPipelineLayout,
-                    0,
-                    1,
-                    &blurredDesc,
-                    0,
-                    nullptr);
-                vkCmdBindVertexBuffers(commandBuffer, 0, 1, &quadBuf.buffer, &mainQuadOffset);
-                vkCmdDraw(commandBuffer, 6, 1, 0, 0);
-                mainQuadOffset += sizeof(EffectVertex) * 6;
-                bindUiMainPipeline();
-            }
-            continue;
-        }
-
-        if (layerDepth > 0 || command.indexCount == 0) {
-            continue;
-        }
-
-        recordDrawBatch(
-            commandBuffer,
-            command,
-            viewportWidth,
-            viewportHeight,
-            _vertexBuffers[_frameSlot].buffer,
-            _indexBuffers[_frameSlot].buffer);
     }
 }
 
-void VulkanBackend::recordDrawBatch(
-    VkCommandBuffer cmd,
-    const DrawCommand& command,
-    int viewportWidth,
-    int viewportHeight,
-    VkBuffer vertexBuffer,
-    VkBuffer indexBuffer) {
-    if (vertexBuffer == VK_NULL_HANDLE || indexBuffer == VK_NULL_HANDLE) {
-        return;
-    }
-
-    VkRect2D scissor{};
-    if (!computeScissorRect(command.clipRect, viewportWidth, viewportHeight, scissor)) {
-        return;
-    }
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-    VkDescriptorSet descriptor = _whiteTexture.descriptorSet;
-    if (command.textureId == kFontAtlasTexture) {
-        if (_fontAtlasTexture.descriptorSet != VK_NULL_HANDLE) {
-            descriptor = _fontAtlasTexture.descriptorSet;
-        }
-    } else if (command.textureId != kNoTexture) {
-        const auto it = _userTextures.find(command.textureId);
-        if (it != _userTextures.end() && it->second.descriptorSet != VK_NULL_HANDLE) {
-            descriptor = it->second.descriptorSet;
-        }
-    }
-
-    vkCmdBindDescriptorSets(
-        cmd,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        _uiPipelineLayout,
-        0,
-        1,
-        &descriptor,
-        0,
-        nullptr);
-
-    vkCmdDrawIndexed(
-        cmd,
-        command.indexCount,
-        1,
-        command.indexOffset,
-        static_cast<int32_t>(command.vertexOffset),
-        0);
-}
-
-void VulkanBackend::recordOffscreenPasses(VkCommandBuffer cmd) {
-    _preparedPopLayers.clear();
-    _preparedBackdropDescriptors.clear();
-    _blurOutputCursor = 0;
-
-    const DrawList& drawList = _context.drawList();
-    size_t effectOpCount = 0;
-    for (const DrawCommand& command : drawList.commands()) {
-        if (command.kind != DrawCommandKind::Triangles) {
-            effectOpCount += 1;
-        }
-    }
-
-    const VkDeviceSize quadBytesNeeded =
-        std::max<VkDeviceSize>(4096, (effectOpCount * 6 + 16) * sizeof(EffectVertex) * 6);
-    ensureBufferCapacity(
-        _effectQuadBuffers[_frameSlot],
-        quadBytesNeeded,
-        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-
-    if (effectOpCount == 0) {
-        return;
-    }
-
-    const Vec2 viewport = _context.viewportSize();
-    const int viewportWidth = static_cast<int>(std::lround(viewport.x));
-    const int viewportHeight = static_cast<int>(std::lround(viewport.y));
-
-    std::fill(_layerInUse.begin(), _layerInUse.end(), false);
-
-    struct OpenLayer {
-        size_t slot = kInvalidSlot;
-        LayerEffectParams params;
-    };
-    std::vector<OpenLayer> stack;
-
+void VulkanBackend::recordOffscreenSteps(VkCommandBuffer cmd) {
     bool passOpen = false;
-    size_t activePassSlot = kInvalidSlot;
+    uint32_t currentTarget = kMainRenderTarget;
+    int activeTargetW = _renderPlan.viewportWidth;
+    int activeTargetH = _renderPlan.viewportHeight;
+    ActiveVulkanPipeline activePipeline = ActiveVulkanPipeline::None;
+    VkDescriptorSet lastDescriptor = VK_NULL_HANDLE;
 
-    auto bindOffscreenUiState = [&]() {
-        VkViewport vp{0.0f, 0.0f, viewport.x, viewport.y, 0.0f, 1.0f};
-        vkCmdSetViewport(cmd, 0, 1, &vp);
+    auto closePass = [&]() {
+        if (passOpen) {
+            vkCmdEndRenderPass(cmd);
+            passOpen = false;
+            activePipeline = ActiveVulkanPipeline::None;
+            lastDescriptor = VK_NULL_HANDLE;
+        }
+    };
+
+    auto resolveDescriptor = [&](uint32_t targetIdx) -> VkDescriptorSet {
+        if (targetIdx == kUserBackdropTarget) {
+            if (_backdropTextureId != kNoTexture) {
+                const auto it = _userTextures.find(_backdropTextureId);
+                if (it != _userTextures.end()) {
+                    return it->second.descriptorSet;
+                }
+            }
+            return _whiteTexture.descriptorSet;
+        }
+        if (targetIdx == kMainRenderTarget || targetIdx - 1 >= _offscreenTargets.size()) {
+            return _whiteTexture.descriptorSet;
+        }
+        return _offscreenTargets[targetIdx - 1].color.descriptorSet;
+    };
+
+    auto ensureOffscreenUi = [&]() {
+        if (activePipeline == ActiveVulkanPipeline::Ui) {
+            return;
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _offscreenUiPipeline);
-        const float pushVp[2] = {viewport.x, viewport.y};
+        const float pushVp[2] = {
+            static_cast<float>(_renderPlan.viewportWidth),
+            static_cast<float>(_renderPlan.viewportHeight)
+        };
         vkCmdPushConstants(
             cmd,
             _uiPipelineLayout,
@@ -615,408 +552,225 @@ void VulkanBackend::recordOffscreenPasses(VkCommandBuffer cmd) {
         if (_indexBuffers[_frameSlot].buffer != VK_NULL_HANDLE) {
             vkCmdBindIndexBuffer(cmd, _indexBuffers[_frameSlot].buffer, 0, VK_INDEX_TYPE_UINT32);
         }
+        activePipeline = ActiveVulkanPipeline::Ui;
+        lastDescriptor = VK_NULL_HANDLE;
     };
 
-    auto beginLayerPass = [&](size_t slot, bool clearTarget) {
-        if (slot == kInvalidSlot || _layerPool[slot].framebuffer == VK_NULL_HANDLE) {
-            return;
-        }
-        if (passOpen && activePassSlot == slot && !clearTarget) {
-            return;
-        }
-        if (passOpen) {
-            vkCmdEndRenderPass(cmd);
-            passOpen = false;
-        }
+    for (const RenderStep& step : _renderPlan.steps) {
+        if (step.kind == RenderStepKind::BeginTarget) {
+            closePass();
+            currentTarget = step.targetIndex;
+            activeTargetW = step.targetWidth;
+            activeTargetH = step.targetHeight;
 
-        VkRenderPassBeginInfo rpInfo{};
-        rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rpInfo.renderPass = clearTarget ? _offscreenRenderPass : _offscreenLoadRenderPass;
-        rpInfo.framebuffer = _layerPool[slot].framebuffer;
-        rpInfo.renderArea.offset = VkOffset2D{0, 0};
-        rpInfo.renderArea.extent = VkExtent2D{
-            static_cast<uint32_t>(viewportWidth),
-            static_cast<uint32_t>(viewportHeight)
-        };
-        VkClearValue clearVal{};
-        rpInfo.clearValueCount = clearTarget ? 1u : 0u;
-        rpInfo.pClearValues = clearTarget ? &clearVal : nullptr;
-
-        vkCmdBeginRenderPass(cmd, &rpInfo, VK_SUBPASS_CONTENTS_INLINE);
-        passOpen = true;
-        activePassSlot = slot;
-        bindOffscreenUiState();
-    };
-
-    BufferResource& quadBuf = _effectQuadBuffers[_frameSlot];
-    VkDeviceSize quadOffset = 0;
-
-    for (size_t cmdIdx = 0; cmdIdx < drawList.commands().size(); cmdIdx++) {
-        const DrawCommand& command = drawList.commands()[cmdIdx];
-
-        if (command.kind == DrawCommandKind::PushLayer) {
-            if (passOpen) {
-                vkCmdEndRenderPass(cmd);
-                passOpen = false;
+            if (currentTarget == kMainRenderTarget ||
+                currentTarget - 1 >= _offscreenTargets.size()) {
+                continue;
             }
-            const size_t slot = acquireLayerTarget(viewportWidth, viewportHeight);
-            stack.push_back(OpenLayer{slot, command.effect});
-            if (slot != kInvalidSlot) {
-                beginLayerPass(slot, true);
+
+            OffscreenTarget& target = _offscreenTargets[currentTarget - 1];
+            if (target.framebuffer == VK_NULL_HANDLE) {
+                continue;
             }
+
+            VkRenderPassBeginInfo rpInfo{};
+            rpInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            rpInfo.renderPass = step.clearTarget ? _offscreenRenderPass : _offscreenLoadRenderPass;
+            rpInfo.framebuffer = target.framebuffer;
+            rpInfo.renderArea.extent = VkExtent2D{
+                static_cast<uint32_t>(activeTargetW),
+                static_cast<uint32_t>(activeTargetH)
+            };
+            VkClearValue clearVal{};
+            rpInfo.clearValueCount = step.clearTarget ? 1u : 0u;
+            rpInfo.pClearValues = step.clearTarget ? &clearVal : nullptr;
+
+            vkCmdBeginRenderPass(cmd, &rpInfo, VK_SUBPASS_CONTENTS_INLINE);
+            target.color.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            passOpen = true;
+
+            VkViewport vp{};
+            vp.width = static_cast<float>(activeTargetW);
+            vp.height = static_cast<float>(activeTargetH);
+            vp.maxDepth = 1.0f;
+            vkCmdSetViewport(cmd, 0, 1, &vp);
             continue;
         }
 
-        if (command.kind == DrawCommandKind::PopLayer) {
-            if (passOpen) {
-                vkCmdEndRenderPass(cmd);
-                passOpen = false;
-            }
-            if (stack.empty()) {
-                _preparedPopLayers.push_back(PreparedPopLayer{});
+        if (step.kind == RenderStepKind::CopyBackdrop) {
+            if (step.sourceTargetIndex == kMainRenderTarget ||
+                step.sourceTargetIndex - 1 >= _offscreenTargets.size() ||
+                step.targetIndex == kMainRenderTarget ||
+                step.targetIndex - 1 >= _offscreenTargets.size()) {
                 continue;
             }
+            closePass();
 
-            const OpenLayer finished = stack.back();
-            stack.pop_back();
-            if (finished.slot == kInvalidSlot) {
-                _preparedPopLayers.push_back(PreparedPopLayer{});
-                continue;
-            }
+            TextureResource& src = _offscreenTargets[step.sourceTargetIndex - 1].color;
+            TextureResource& dst = _offscreenTargets[step.targetIndex - 1].color;
 
-            const Rect fullViewport(0.0f, 0.0f, viewport.x, viewport.y);
-            const Rect compositeBounds = finished.params.bounds.isEmpty()
-                ? fullViewport
-                : finished.params.bounds.intersect(fullViewport);
-
-            VkDescriptorSet resultDesc = _layerPool[finished.slot].color.descriptorSet;
-            const bool didBlur = finished.params.blurRadius > kMinBlurRadius && !compositeBounds.isEmpty();
-            if (didBlur) {
-                resultDesc = recordTwoPassBlur(
-                    cmd,
-                    resultDesc,
-                    compositeBounds,
-                    finished.params.blurRadius,
-                    viewportWidth,
-                    viewportHeight,
-                    quadBuf,
-                    quadOffset);
-            }
-
-            if (!stack.empty()) {
-                const size_t parentSlot = stack.back().slot;
-                if (parentSlot != kInvalidSlot && resultDesc != VK_NULL_HANDLE &&
-                    !compositeBounds.isEmpty()) {
-                    beginLayerPass(parentSlot, false);
-                    VkRect2D scissor{};
-                    if (passOpen &&
-                        computeScissorRect(command.clipRect, viewportWidth, viewportHeight, scissor) &&
-                        quadOffset + sizeof(EffectVertex) * 6 <= quadBuf.capacity / 2) {
-                        vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-                        const float invW = 1.0f / viewport.x;
-                        const float invH = 1.0f / viewport.y;
-                        auto* dstVerts = reinterpret_cast<EffectVertex*>(
-                            static_cast<uint8_t*>(quadBuf.mapped) + quadOffset);
-                        writeQuadVertices(
-                            compositeBounds,
-                            Vec2(compositeBounds.x * invW, compositeBounds.y * invH),
-                            Vec2(compositeBounds.right() * invW, compositeBounds.bottom() * invH),
-                            dstVerts);
-
-                        EffectPushData push{};
-                        push.viewportAndPad[0] = viewport.x;
-                        push.viewportAndPad[1] = viewport.y;
-                        push.modeAndStep[0] = 1.0f;
-                        push.colorAdjust[0] = finished.params.brightness;
-                        push.colorAdjust[1] = finished.params.grayscale;
-                        push.colorAdjust[2] = finished.params.opacity;
-                        push.colorAdjust[3] = 0.0f;
-
-                        vkCmdBindPipeline(
-                            cmd,
-                            VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            _effectCompositeOffscreenPipeline);
-                        vkCmdPushConstants(
-                            cmd,
-                            _effectPipelineLayout,
-                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                            0,
-                            sizeof(EffectPushData),
-                            &push);
-                        vkCmdBindDescriptorSets(
-                            cmd,
-                            VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            _effectPipelineLayout,
-                            0,
-                            1,
-                            &resultDesc,
-                            0,
-                            nullptr);
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &quadBuf.buffer, &quadOffset);
-                        vkCmdDraw(cmd, 6, 1, 0, 0);
-                        quadOffset += sizeof(EffectVertex) * 6;
-                        bindOffscreenUiState();
-                    }
-                }
-                _layerInUse[finished.slot] = false;
-                _preparedPopLayers.push_back(PreparedPopLayer{});
-            } else {
-                if (didBlur) {
-                    _layerInUse[finished.slot] = false;
-                }
-                _preparedPopLayers.push_back(PreparedPopLayer{resultDesc, finished.params});
-            }
-            continue;
-        }
-
-        if (command.kind == DrawCommandKind::BackdropBlur) {
-            if (passOpen) {
-                vkCmdEndRenderPass(cmd);
-                passOpen = false;
-            }
-            VkDescriptorSet backdropSource = VK_NULL_HANDLE;
-            if (!stack.empty() && stack.back().slot != kInvalidSlot) {
-                backdropSource = _layerPool[stack.back().slot].color.descriptorSet;
-            } else if (_backdropTextureId != kNoTexture) {
-                const auto it = _userTextures.find(_backdropTextureId);
-                if (it != _userTextures.end()) {
-                    backdropSource = it->second.descriptorSet;
-                }
-            }
-            if (backdropSource == VK_NULL_HANDLE) {
-                _preparedBackdropDescriptors.push_back(VK_NULL_HANDLE);
-                continue;
-            }
-
-            const Rect& box = command.effect.bounds;
-            const float pad = std::ceil(command.effect.blurRadius * kBlurHaloFactor);
-            const Rect padded = Rect(
-                box.x - pad,
-                box.y - pad,
-                box.width + pad * 2.0f,
-                box.height + pad * 2.0f).intersect(
-                    Rect(0.0f, 0.0f, viewport.x, viewport.y));
-
-            VkDescriptorSet blurred = recordTwoPassBlur(
+            transitionImageLayout(
                 cmd,
-                backdropSource,
-                padded,
-                command.effect.blurRadius,
-                viewportWidth,
-                viewportHeight,
-                quadBuf,
-                quadOffset);
+                src.image,
+                src.layout,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+            transitionImageLayout(
+                cmd,
+                dst.image,
+                dst.layout,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                0,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-            if (!stack.empty()) {
-                const size_t parentSlot = stack.back().slot;
-                if (parentSlot != kInvalidSlot && blurred != VK_NULL_HANDLE) {
-                    beginLayerPass(parentSlot, false);
-                    VkRect2D scissor{};
-                    if (passOpen &&
-                        computeScissorRect(command.clipRect, viewportWidth, viewportHeight, scissor) &&
-                        quadOffset + sizeof(EffectVertex) * 6 <= quadBuf.capacity / 2) {
-                        vkCmdSetScissor(cmd, 0, 1, &scissor);
+            VkImageCopy copyRegion{};
+            copyRegion.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            copyRegion.srcSubresource.layerCount = 1;
+            copyRegion.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            copyRegion.dstSubresource.layerCount = 1;
+            copyRegion.extent = VkExtent3D{
+                static_cast<uint32_t>(dst.width),
+                static_cast<uint32_t>(dst.height),
+                1
+            };
+            vkCmdCopyImage(
+                cmd,
+                src.image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                dst.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                1,
+                &copyRegion);
 
-                        const float invW = 1.0f / viewport.x;
-                        const float invH = 1.0f / viewport.y;
-                        auto* dstVerts = reinterpret_cast<EffectVertex*>(
-                            static_cast<uint8_t*>(quadBuf.mapped) + quadOffset);
-                        writeQuadVertices(
-                            box,
-                            Vec2(box.x * invW, box.y * invH),
-                            Vec2(box.right() * invW, box.bottom() * invH),
-                            dstVerts);
-
-                        EffectPushData push{};
-                        push.viewportAndPad[0] = viewport.x;
-                        push.viewportAndPad[1] = viewport.y;
-                        push.modeAndStep[0] = 1.0f;
-                        push.colorAdjust[0] = 1.0f;
-                        push.colorAdjust[1] = 0.0f;
-                        push.colorAdjust[2] = 1.0f;
-                        push.colorAdjust[3] = 1.0f;
-                        push.maskBox[0] = box.x + box.width * 0.5f;
-                        push.maskBox[1] = box.y + box.height * 0.5f;
-                        push.maskBox[2] = box.width * 0.5f;
-                        push.maskBox[3] = box.height * 0.5f;
-                        push.maskRadii[0] = command.effect.radii.topLeft;
-                        push.maskRadii[1] = command.effect.radii.topRight;
-                        push.maskRadii[2] = command.effect.radii.bottomRight;
-                        push.maskRadii[3] = command.effect.radii.bottomLeft;
-
-                        vkCmdBindPipeline(
-                            cmd,
-                            VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            _effectCompositeOffscreenPipeline);
-                        vkCmdPushConstants(
-                            cmd,
-                            _effectPipelineLayout,
-                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                            0,
-                            sizeof(EffectPushData),
-                            &push);
-                        vkCmdBindDescriptorSets(
-                            cmd,
-                            VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            _effectPipelineLayout,
-                            0,
-                            1,
-                            &blurred,
-                            0,
-                            nullptr);
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &quadBuf.buffer, &quadOffset);
-                        vkCmdDraw(cmd, 6, 1, 0, 0);
-                        quadOffset += sizeof(EffectVertex) * 6;
-                        bindOffscreenUiState();
-                    }
-                }
-                _preparedBackdropDescriptors.push_back(VK_NULL_HANDLE);
-            } else {
-                _preparedBackdropDescriptors.push_back(blurred);
-            }
+            transitionImageLayout(
+                cmd,
+                src.image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            transitionImageLayout(
+                cmd,
+                dst.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            src.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            dst.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             continue;
         }
 
-        if (!stack.empty() && stack.back().slot != kInvalidSlot && command.indexCount > 0) {
-            if (!passOpen) {
-                beginLayerPass(stack.back().slot, false);
-            }
-            if (passOpen) {
-                recordDrawBatch(
-                    cmd,
-                    command,
-                    viewportWidth,
-                    viewportHeight,
-                    _vertexBuffers[_frameSlot].buffer,
-                    _indexBuffers[_frameSlot].buffer);
-            }
+        if (currentTarget == kMainRenderTarget || !passOpen) {
+            continue;
         }
-    }
 
-    if (passOpen) {
-        vkCmdEndRenderPass(cmd);
-    }
-}
-
-VulkanBackend::OffscreenTarget* VulkanBackend::acquireBlurOutputTarget(int width, int height) {
-    if (_blurOutputCursor >= _blurOutputs.size()) {
-        _blurOutputs.emplace_back();
-    }
-    OffscreenTarget& target = _blurOutputs[_blurOutputCursor];
-    if (!ensureOffscreenTarget(target, width, height)) {
-        return nullptr;
-    }
-    _blurOutputCursor += 1;
-    return &target;
-}
-
-VkDescriptorSet VulkanBackend::recordTwoPassBlur(
-    VkCommandBuffer cmd,
-    VkDescriptorSet sourceDesc,
-    const Rect& region,
-    float blurRadius,
-    int viewportWidth,
-    int viewportHeight,
-    BufferResource& quadVerts,
-    VkDeviceSize& ioQuadByteOffset) {
-    if (!ensureOffscreenTarget(_blurPing, viewportWidth, viewportHeight)) {
-        return sourceDesc;
-    }
-    OffscreenTarget* blurOut = acquireBlurOutputTarget(viewportWidth, viewportHeight);
-    if (blurOut == nullptr) {
-        return sourceDesc;
-    }
-
-    const float invW = 1.0f / static_cast<float>(viewportWidth);
-    const float invH = 1.0f / static_cast<float>(viewportHeight);
-    const Vec2 uvMin(region.x * invW, region.y * invH);
-    const Vec2 uvMax(region.right() * invW, region.bottom() * invH);
-
-    auto runPass = [&](const OffscreenTarget& dst, VkDescriptorSet src, float stepX, float stepY) {
-        if (ioQuadByteOffset + sizeof(EffectVertex) * 6 > quadVerts.capacity / 2) {
-            return;
-        }
-        VkRenderPassBeginInfo rp{};
-        rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rp.renderPass = _offscreenRenderPass;
-        rp.framebuffer = dst.framebuffer;
-        rp.renderArea.extent = VkExtent2D{
-            static_cast<uint32_t>(viewportWidth),
-            static_cast<uint32_t>(viewportHeight)
-        };
-        VkClearValue clearVal{};
-        rp.clearValueCount = 1;
-        rp.pClearValues = &clearVal;
-
-        vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-
-        VkViewport vp{
-            0.0f,
-            0.0f,
-            static_cast<float>(viewportWidth),
-            static_cast<float>(viewportHeight),
-            0.0f,
-            1.0f
-        };
-        vkCmdSetViewport(cmd, 0, 1, &vp);
-
-        VkRect2D scissor{};
-        if (computeScissorRect(region, viewportWidth, viewportHeight, scissor)) {
+        if (step.kind == RenderStepKind::DrawBatch) {
+            if (step.indexCount == 0) {
+                continue;
+            }
+            VkRect2D scissor{};
+            if (!computeScissorRect(step.clipRect, activeTargetW, activeTargetH, scissor)) {
+                continue;
+            }
+            ensureOffscreenUi();
             vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-            auto* dstVerts = reinterpret_cast<EffectVertex*>(
-                static_cast<uint8_t*>(quadVerts.mapped) + ioQuadByteOffset);
-            writeQuadVertices(region, uvMin, uvMax, dstVerts);
+            VkDescriptorSet texDesc = _whiteTexture.descriptorSet;
+            if (step.textureId == kFontAtlasTexture) {
+                if (_fontAtlasTexture.descriptorSet != VK_NULL_HANDLE) {
+                    texDesc = _fontAtlasTexture.descriptorSet;
+                }
+            } else if (step.textureId != kNoTexture) {
+                const auto it = _userTextures.find(step.textureId);
+                if (it != _userTextures.end() && it->second.descriptorSet != VK_NULL_HANDLE) {
+                    texDesc = it->second.descriptorSet;
+                }
+            }
+            if (texDesc != VK_NULL_HANDLE && lastDescriptor != texDesc) {
+                vkCmdBindDescriptorSets(
+                    cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    _uiPipelineLayout,
+                    0,
+                    1,
+                    &texDesc,
+                    0,
+                    nullptr);
+                lastDescriptor = texDesc;
+            }
+            vkCmdDrawIndexed(cmd, step.indexCount, 1, step.indexOffset, 0, 0);
+            continue;
+        }
 
-            EffectPushData push{};
-            push.viewportAndPad[0] = static_cast<float>(viewportWidth);
-            push.viewportAndPad[1] = static_cast<float>(viewportHeight);
-            push.modeAndStep[0] = 0.0f;
-            push.modeAndStep[1] = stepX;
-            push.modeAndStep[2] = stepY;
-            push.modeAndStep[3] = blurRadius;
+        if (step.kind == RenderStepKind::EffectQuad) {
+            if (_effectQuadBuffers[_frameSlot].buffer == VK_NULL_HANDLE) {
+                continue;
+            }
+            VkRect2D scissor{};
+            if (!computeScissorRect(step.clipRect, activeTargetW, activeTargetH, scissor)) {
+                continue;
+            }
+            VkDescriptorSet srcDesc = resolveDescriptor(step.sourceTargetIndex);
+            if (srcDesc == VK_NULL_HANDLE) {
+                continue;
+            }
 
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _effectBlurPipeline);
+            const bool isBlur = step.effectMode == EffectQuadMode::BlurPass;
+            const ActiveVulkanPipeline wanted = isBlur
+                ? ActiveVulkanPipeline::EffectBlur
+                : ActiveVulkanPipeline::EffectComposite;
+            if (activePipeline != wanted) {
+                vkCmdBindPipeline(
+                    cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    isBlur ? _effectBlurPipeline : _effectCompositeOffscreenPipeline);
+                activePipeline = wanted;
+                lastDescriptor = VK_NULL_HANDLE;
+            }
+
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
             vkCmdPushConstants(
                 cmd,
                 _effectPipelineLayout,
                 VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0,
-                sizeof(EffectPushData),
-                &push);
-            vkCmdBindDescriptorSets(
+                sizeof(EffectConstants),
+                &step.effectConstants);
+            if (lastDescriptor != srcDesc) {
+                vkCmdBindDescriptorSets(
+                    cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    _effectPipelineLayout,
+                    0,
+                    1,
+                    &srcDesc,
+                    0,
+                    nullptr);
+                lastDescriptor = srcDesc;
+            }
+            const VkDeviceSize quadOffset = static_cast<VkDeviceSize>(step.effectVertexOffset) *
+                sizeof(EffectVertex);
+            vkCmdBindVertexBuffers(
                 cmd,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                _effectPipelineLayout,
                 0,
                 1,
-                &src,
-                0,
-                nullptr);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &quadVerts.buffer, &ioQuadByteOffset);
+                &_effectQuadBuffers[_frameSlot].buffer,
+                &quadOffset);
             vkCmdDraw(cmd, 6, 1, 0, 0);
-            ioQuadByteOffset += sizeof(EffectVertex) * 6;
-        }
-
-        vkCmdEndRenderPass(cmd);
-    };
-
-    runPass(_blurPing, sourceDesc, invW, 0.0f);
-    runPass(*blurOut, _blurPing.color.descriptorSet, 0.0f, invH);
-    return blurOut->color.descriptorSet;
-}
-
-uint32_t VulkanBackend::findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) const {
-    VkPhysicalDeviceMemoryProperties memProps{};
-    vkGetPhysicalDeviceMemoryProperties(_info.physicalDevice, &memProps);
-    for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
-        if ((typeFilter & (1u << i)) != 0u &&
-            (memProps.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
         }
     }
-    return UINT32_MAX;
+
+    closePass();
 }
 
 bool VulkanBackend::ensureBufferCapacity(
@@ -1051,52 +805,31 @@ bool VulkanBackend::ensureBufferCapacity(
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(_info.device, resource.buffer, &req);
 
-    const uint32_t memType = findMemoryType(
-        req.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (memType == UINT32_MAX) {
+    if (!_allocator.allocate(
+            req,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            true,
+            resource.allocation)) {
         destroyBuffer(resource);
         return false;
     }
 
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = req.size;
-    allocInfo.memoryTypeIndex = memType;
-
-    if (vkAllocateMemory(_info.device, &allocInfo, nullptr, &resource.memory) != VK_SUCCESS) {
-        destroyBuffer(resource);
-        return false;
-    }
-
-    vkBindBufferMemory(_info.device, resource.buffer, resource.memory, 0);
-    if (vkMapMemory(_info.device, resource.memory, 0, newCap, 0, &resource.mapped) != VK_SUCCESS) {
-        destroyBuffer(resource);
-        return false;
-    }
-
+    vkBindBufferMemory(_info.device, resource.buffer, resource.allocation.memory, resource.allocation.offset);
     resource.capacity = newCap;
     return true;
 }
 
 void VulkanBackend::destroyBuffer(BufferResource& resource) {
-    if (resource.memory != VK_NULL_HANDLE) {
-        if (resource.mapped != nullptr) {
-            vkUnmapMemory(_info.device, resource.memory);
-            resource.mapped = nullptr;
-        }
-        vkFreeMemory(_info.device, resource.memory, nullptr);
-        resource.memory = VK_NULL_HANDLE;
-    }
     if (resource.buffer != VK_NULL_HANDLE) {
         vkDestroyBuffer(_info.device, resource.buffer, nullptr);
         resource.buffer = VK_NULL_HANDLE;
     }
+    _allocator.free(resource.allocation);
     resource.capacity = 0;
 }
 
 void VulkanBackend::retireBuffer(BufferResource& resource) {
-    if (resource.buffer != VK_NULL_HANDLE || resource.memory != VK_NULL_HANDLE) {
+    if (resource.buffer != VK_NULL_HANDLE || resource.allocation.size > 0) {
         _retiredBuffers[_frameSlot].push_back(resource);
         resource = BufferResource{};
     }
@@ -1106,6 +839,7 @@ bool VulkanBackend::createOwnedTexture(
     TextureResource& outTex,
     int width,
     int height,
+    VkFormat format,
     VkImageUsageFlags extraUsage,
     bool deferDestroy) {
     if (deferDestroy) {
@@ -1117,7 +851,7 @@ bool VulkanBackend::createOwnedTexture(
     VkImageCreateInfo imgInfo{};
     imgInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imgInfo.imageType = VK_IMAGE_TYPE_2D;
-    imgInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imgInfo.format = format;
     imgInfo.extent = VkExtent3D{static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
     imgInfo.mipLevels = 1;
     imgInfo.arrayLayers = 1;
@@ -1133,28 +867,17 @@ bool VulkanBackend::createOwnedTexture(
 
     VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(_info.device, outTex.image, &req);
-    const uint32_t memType = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (memType == UINT32_MAX) {
+    if (!_allocator.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, outTex.allocation)) {
         destroyTextureResource(outTex);
         return false;
     }
-
-    VkMemoryAllocateInfo allocInfo{};
-    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    allocInfo.allocationSize = req.size;
-    allocInfo.memoryTypeIndex = memType;
-
-    if (vkAllocateMemory(_info.device, &allocInfo, nullptr, &outTex.memory) != VK_SUCCESS) {
-        destroyTextureResource(outTex);
-        return false;
-    }
-    vkBindImageMemory(_info.device, outTex.image, outTex.memory, 0);
+    vkBindImageMemory(_info.device, outTex.image, outTex.allocation.memory, outTex.allocation.offset);
 
     VkImageViewCreateInfo viewInfo{};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = outTex.image;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    viewInfo.format = format;
     viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     viewInfo.subresourceRange.levelCount = 1;
     viewInfo.subresourceRange.layerCount = 1;
@@ -1172,6 +895,8 @@ bool VulkanBackend::createOwnedTexture(
 
     outTex.width = width;
     outTex.height = height;
+    outTex.format = format;
+    outTex.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     outTex.ownsImage = true;
     return true;
 }
@@ -1188,16 +913,14 @@ void VulkanBackend::destroyTextureResource(TextureResource& tex) {
         if (tex.image != VK_NULL_HANDLE) {
             vkDestroyImage(_info.device, tex.image, nullptr);
         }
-        if (tex.memory != VK_NULL_HANDLE) {
-            vkFreeMemory(_info.device, tex.memory, nullptr);
-        }
+        _allocator.free(tex.allocation);
     }
     tex = TextureResource{};
 }
 
 void VulkanBackend::retireTextureResource(TextureResource& tex) {
     if (tex.descriptorSet != VK_NULL_HANDLE || tex.image != VK_NULL_HANDLE ||
-        tex.view != VK_NULL_HANDLE || tex.memory != VK_NULL_HANDLE) {
+        tex.view != VK_NULL_HANDLE || tex.allocation.size > 0) {
         _retiredTextures[_frameSlot].push_back(tex);
         tex = TextureResource{};
     }
@@ -1237,21 +960,23 @@ bool VulkanBackend::uploadTexturePixels(
     TextureResource& target,
     int width,
     int height,
+    VkFormat format,
     const uint8_t* pixels,
     BufferResource& staging,
     bool deferDestroy) {
     const VkDeviceSize byteCount = static_cast<VkDeviceSize>(width) *
-        static_cast<VkDeviceSize>(height) * 4;
+        static_cast<VkDeviceSize>(height) * bytesPerPixelForVkFormat(format);
     if (!ensureBufferCapacity(staging, byteCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, deferDestroy)) {
         return false;
     }
-    std::memcpy(staging.mapped, pixels, static_cast<size_t>(byteCount));
+    std::memcpy(staging.allocation.mapped, pixels, static_cast<size_t>(byteCount));
 
     const bool recreated = (target.image == VK_NULL_HANDLE ||
         target.width != width ||
-        target.height != height);
+        target.height != height ||
+        target.format != format);
     if (recreated) {
-        if (!createOwnedTexture(target, width, height, VK_IMAGE_USAGE_TRANSFER_DST_BIT, deferDestroy)) {
+        if (!createOwnedTexture(target, width, height, format, VK_IMAGE_USAGE_TRANSFER_DST_BIT, deferDestroy)) {
             return false;
         }
     }
@@ -1259,11 +984,13 @@ bool VulkanBackend::uploadTexturePixels(
     transitionImageLayout(
         cmd,
         target.image,
-        recreated ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        target.layout,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        recreated ? 0 : VK_ACCESS_SHADER_READ_BIT,
+        target.layout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : VK_ACCESS_SHADER_READ_BIT,
         VK_ACCESS_TRANSFER_WRITE_BIT,
-        recreated ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        target.layout == VK_IMAGE_LAYOUT_UNDEFINED
+            ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+            : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT);
 
     VkBufferImageCopy region{};
@@ -1291,7 +1018,57 @@ bool VulkanBackend::uploadTexturePixels(
         VK_ACCESS_SHADER_READ_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    target.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     return true;
+}
+
+void VulkanBackend::flushPendingUploads(VkCommandBuffer cmd) {
+    for (PendingTextureUpload& pending : _pendingUploads) {
+        const auto it = _userTextures.find(pending.textureId);
+        if (it == _userTextures.end()) {
+            retireBuffer(pending.staging);
+            continue;
+        }
+        TextureResource& target = it->second;
+        transitionImageLayout(
+            cmd,
+            target.image,
+            target.layout,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            0,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = VkExtent3D{
+            static_cast<uint32_t>(target.width),
+            static_cast<uint32_t>(target.height),
+            1
+        };
+        vkCmdCopyBufferToImage(
+            cmd,
+            pending.staging.buffer,
+            target.image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1,
+            &region);
+
+        transitionImageLayout(
+            cmd,
+            target.image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        target.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        retireBuffer(pending.staging);
+    }
+    _pendingUploads.clear();
 }
 
 bool VulkanBackend::executeImmediateCommands(
@@ -1333,20 +1110,36 @@ bool VulkanBackend::executeImmediateCommands(
 }
 
 void VulkanBackend::syncFontAtlas(VkCommandBuffer cmd, BufferResource& staging) {
-    const FontAtlas& atlas = _context.fontAtlas();
-    if (atlas.revision() == _uploadedAtlasRevision && _fontAtlasTexture.image != VK_NULL_HANDLE) {
+    if (!_renderPlan.hasAtlasData) {
+        return;
+    }
+    if (_renderPlan.atlasRevision == _uploadedAtlasRevision && _fontAtlasTexture.image != VK_NULL_HANDLE) {
         return;
     }
 
     if (uploadTexturePixels(
             cmd,
             _fontAtlasTexture,
-            atlas.atlasWidth(),
-            atlas.atlasHeight(),
-            atlas.pixelsRgba8().data(),
+            _renderPlan.atlasWidth,
+            _renderPlan.atlasHeight,
+            VK_FORMAT_R8_UNORM,
+            _renderPlan.atlasPixelsR8.data(),
             staging)) {
-        _uploadedAtlasRevision = atlas.revision();
+        _uploadedAtlasRevision = _renderPlan.atlasRevision;
     }
+}
+
+bool VulkanBackend::ensureOffscreenTargets() {
+    if (_offscreenTargets.size() < _renderPlan.offscreenTargets.size()) {
+        _offscreenTargets.resize(_renderPlan.offscreenTargets.size());
+    }
+    for (size_t i = 0; i < _renderPlan.offscreenTargets.size(); i++) {
+        const RenderTargetSpec& spec = _renderPlan.offscreenTargets[i];
+        if (!ensureOffscreenTarget(_offscreenTargets[i], spec.width, spec.height)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool VulkanBackend::ensureOffscreenTarget(OffscreenTarget& target, int width, int height) {
@@ -1360,7 +1153,14 @@ bool VulkanBackend::ensureOffscreenTarget(OffscreenTarget& target, int width, in
     }
 
     retireOffscreenTarget(target);
-    if (!createOwnedTexture(target.color, width, height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+    if (!createOwnedTexture(
+            target.color,
+            width,
+            height,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         return false;
     }
 
@@ -1396,32 +1196,28 @@ void VulkanBackend::retireOffscreenTarget(OffscreenTarget& target) {
     retireTextureResource(target.color);
 }
 
-size_t VulkanBackend::acquireLayerTarget(int width, int height) {
-    for (size_t i = 0; i < _layerPool.size(); i++) {
-        if (!_layerInUse[i]) {
-            if (!ensureOffscreenTarget(_layerPool[i], width, height)) {
-                return kInvalidSlot;
-            }
-            _layerInUse[i] = true;
-            return i;
-        }
-    }
-
-    OffscreenTarget created;
-    if (!ensureOffscreenTarget(created, width, height)) {
-        return kInvalidSlot;
-    }
-    _layerPool.push_back(created);
-    _layerInUse.push_back(true);
-    return _layerPool.size() - 1;
-}
-
 bool VulkanBackend::initializeResources() {
-    if (_info.physicalDevice == VK_NULL_HANDLE ||
-        _info.device == VK_NULL_HANDLE ||
-        _info.renderPass == VK_NULL_HANDLE) {
+    if (_info.physicalDevice == VK_NULL_HANDLE || _info.device == VK_NULL_HANDLE) {
         return false;
     }
+    if (!_info.useDynamicRendering && _info.renderPass == VK_NULL_HANDLE) {
+        return false;
+    }
+    if (_info.useDynamicRendering && _info.colorFormat == VK_FORMAT_UNDEFINED) {
+        return false;
+    }
+
+    _allocator.initialize(_info.physicalDevice, _info.device);
+
+    const size_t ringCount = static_cast<size_t>(_info.framesInFlight);
+    _vertexBuffers.resize(ringCount);
+    _indexBuffers.resize(ringCount);
+    _vertexBufferHashes.assign(ringCount, 0);
+    _effectQuadBuffers.resize(ringCount);
+    _stagingBuffers.resize(ringCount);
+    _retiredBuffers.resize(ringCount);
+    _retiredTextures.resize(ringCount);
+    _retiredFramebuffers.resize(ringCount);
 
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1555,7 +1351,7 @@ bool VulkanBackend::initializeResources() {
     VkPushConstantRange effPushRange{};
     effPushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     effPushRange.offset = 0;
-    effPushRange.size = sizeof(EffectPushData);
+    effPushRange.size = sizeof(EffectConstants);
 
     VkPipelineLayoutCreateInfo effLayoutInfo{};
     effLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -1605,10 +1401,16 @@ bool VulkanBackend::initializeResources() {
         return false;
     }
 
+    VkPipelineRenderingCreateInfo dynamicRenderingInfo{};
+    dynamicRenderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    dynamicRenderingInfo.colorAttachmentCount = 1;
+    dynamicRenderingInfo.pColorAttachmentFormats = &_info.colorFormat;
+
     auto createUiGraphicsPipeline = [&](
         VkRenderPass rp,
         uint32_t subpassIdx,
-        VkSampleCountFlagBits samples) -> VkPipeline {
+        VkSampleCountFlagBits samples,
+        bool useDynamicRendering) -> VkPipeline {
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1624,7 +1426,7 @@ bool VulkanBackend::initializeResources() {
         vBinding.stride = sizeof(DrawVertex);
         vBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
 
-        VkVertexInputAttributeDescription attrs[8]{};
+        VkVertexInputAttributeDescription attrs[9]{};
         attrs[0] = {
             0, 0, VK_FORMAT_R32G32_SFLOAT,
             static_cast<uint32_t>(offsetof(DrawVertex, position))
@@ -1634,15 +1436,15 @@ bool VulkanBackend::initializeResources() {
             static_cast<uint32_t>(offsetof(DrawVertex, uv))
         };
         attrs[2] = {
-            2, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+            2, 0, VK_FORMAT_R8G8B8A8_UNORM,
             static_cast<uint32_t>(offsetof(DrawVertex, primaryColor))
         };
         attrs[3] = {
-            3, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+            3, 0, VK_FORMAT_R8G8B8A8_UNORM,
             static_cast<uint32_t>(offsetof(DrawVertex, secondaryColor))
         };
         attrs[4] = {
-            4, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+            4, 0, VK_FORMAT_R8G8B8A8_UNORM,
             static_cast<uint32_t>(offsetof(DrawVertex, borderColor))
         };
         attrs[5] = {
@@ -1657,12 +1459,16 @@ bool VulkanBackend::initializeResources() {
             7, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
             static_cast<uint32_t>(offsetof(DrawVertex, borderWidth))
         };
+        attrs[8] = {
+            8, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+            static_cast<uint32_t>(offsetof(DrawVertex, borderStyle))
+        };
 
         VkPipelineVertexInputStateCreateInfo vi{};
         vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
         vi.vertexBindingDescriptionCount = 1;
         vi.pVertexBindingDescriptions = &vBinding;
-        vi.vertexAttributeDescriptionCount = 8;
+        vi.vertexAttributeDescriptionCount = 9;
         vi.pVertexAttributeDescriptions = attrs;
 
         VkPipelineInputAssemblyStateCreateInfo ia{};
@@ -1709,6 +1515,7 @@ bool VulkanBackend::initializeResources() {
 
         VkGraphicsPipelineCreateInfo gp{};
         gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        gp.pNext = useDynamicRendering ? &dynamicRenderingInfo : nullptr;
         gp.stageCount = 2;
         gp.pStages = stages;
         gp.pVertexInputState = &vi;
@@ -1719,8 +1526,8 @@ bool VulkanBackend::initializeResources() {
         gp.pColorBlendState = &cb;
         gp.pDynamicState = &dyn;
         gp.layout = _uiPipelineLayout;
-        gp.renderPass = rp;
-        gp.subpass = subpassIdx;
+        gp.renderPass = useDynamicRendering ? VK_NULL_HANDLE : rp;
+        gp.subpass = useDynamicRendering ? 0u : subpassIdx;
 
         VkPipeline out = VK_NULL_HANDLE;
         vkCreateGraphicsPipelines(_info.device, VK_NULL_HANDLE, 1, &gp, nullptr, &out);
@@ -1731,7 +1538,8 @@ bool VulkanBackend::initializeResources() {
         VkRenderPass rp,
         uint32_t subpassIdx,
         VkSampleCountFlagBits samples,
-        bool premulBlend) -> VkPipeline {
+        bool premulBlend,
+        bool useDynamicRendering) -> VkPipeline {
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1801,6 +1609,7 @@ bool VulkanBackend::initializeResources() {
 
         VkGraphicsPipelineCreateInfo gp{};
         gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        gp.pNext = useDynamicRendering ? &dynamicRenderingInfo : nullptr;
         gp.stageCount = 2;
         gp.pStages = stages;
         gp.pVertexInputState = &vi;
@@ -1811,31 +1620,42 @@ bool VulkanBackend::initializeResources() {
         gp.pColorBlendState = &cb;
         gp.pDynamicState = &dyn;
         gp.layout = _effectPipelineLayout;
-        gp.renderPass = rp;
-        gp.subpass = subpassIdx;
+        gp.renderPass = useDynamicRendering ? VK_NULL_HANDLE : rp;
+        gp.subpass = useDynamicRendering ? 0u : subpassIdx;
 
         VkPipeline out = VK_NULL_HANDLE;
         vkCreateGraphicsPipelines(_info.device, VK_NULL_HANDLE, 1, &gp, nullptr, &out);
         return out;
     };
 
-    _uiPipeline = createUiGraphicsPipeline(_info.renderPass, _info.subpass, _info.samples);
-    _offscreenUiPipeline = createUiGraphicsPipeline(_offscreenRenderPass, 0, VK_SAMPLE_COUNT_1_BIT);
+    _uiPipeline = createUiGraphicsPipeline(
+        _info.renderPass,
+        _info.subpass,
+        _info.samples,
+        _info.useDynamicRendering);
+    _offscreenUiPipeline = createUiGraphicsPipeline(
+        _offscreenRenderPass,
+        0,
+        VK_SAMPLE_COUNT_1_BIT,
+        false);
     _effectBlurPipeline = createEffectPipeline(
         _offscreenRenderPass,
         0,
         VK_SAMPLE_COUNT_1_BIT,
+        false,
         false);
     _effectCompositeMainPipeline = createEffectPipeline(
         _info.renderPass,
         _info.subpass,
         _info.samples,
-        true);
+        true,
+        _info.useDynamicRendering);
     _effectCompositeOffscreenPipeline = createEffectPipeline(
         _offscreenRenderPass,
         0,
         VK_SAMPLE_COUNT_1_BIT,
-        true);
+        true,
+        false);
 
     vkDestroyShaderModule(_info.device, uiVert, nullptr);
     vkDestroyShaderModule(_info.device, uiFrag, nullptr);
@@ -1856,31 +1676,6 @@ bool VulkanBackend::initializeResources() {
         if (vkCreateCommandPool(_info.device, &poolCreate, nullptr, &_internalCmdPool) != VK_SUCCESS) {
             return false;
         }
-
-        struct WhiteInit {
-            VulkanBackend* self;
-            BufferResource staging;
-            bool ok;
-        };
-        WhiteInit init{this, BufferResource{}, false};
-        executeImmediateCommands(
-            [](VkCommandBuffer cmd, void* ptr) {
-                auto* w = static_cast<WhiteInit*>(ptr);
-                const uint8_t px[4] = {255, 255, 255, 255};
-                w->ok = w->self->uploadTexturePixels(
-                    cmd,
-                    w->self->_whiteTexture,
-                    1,
-                    1,
-                    px,
-                    w->staging,
-                    false);
-            },
-            &init);
-        destroyBuffer(init.staging);
-        if (!init.ok) {
-            return false;
-        }
     }
 
     return true;
@@ -1892,7 +1687,12 @@ void VulkanBackend::releaseResources() {
     }
     vkDeviceWaitIdle(_info.device);
 
-    for (size_t i = 0; i < kFramesInFlight; i++) {
+    for (PendingTextureUpload& pending : _pendingUploads) {
+        destroyBuffer(pending.staging);
+    }
+    _pendingUploads.clear();
+
+    for (size_t i = 0; i < _retiredBuffers.size(); i++) {
         flushRetiredSlot(i);
     }
 
@@ -1901,22 +1701,16 @@ void VulkanBackend::releaseResources() {
     }
     _userTextures.clear();
 
-    for (OffscreenTarget& layer : _layerPool) {
-        destroyOffscreenTarget(layer);
+    for (OffscreenTarget& target : _offscreenTargets) {
+        destroyOffscreenTarget(target);
     }
-    _layerPool.clear();
-    _layerInUse.clear();
-    destroyOffscreenTarget(_blurPing);
-    for (OffscreenTarget& blurTarget : _blurOutputs) {
-        destroyOffscreenTarget(blurTarget);
-    }
-    _blurOutputs.clear();
+    _offscreenTargets.clear();
 
     destroyTextureResource(_fontAtlasTexture);
     destroyTextureResource(_whiteTexture);
     destroyBuffer(_whiteStagingBuffer);
 
-    for (size_t i = 0; i < kFramesInFlight; i++) {
+    for (size_t i = 0; i < _vertexBuffers.size(); i++) {
         destroyBuffer(_vertexBuffers[i]);
         destroyBuffer(_indexBuffers[i]);
         destroyBuffer(_effectQuadBuffers[i]);
@@ -1976,6 +1770,7 @@ void VulkanBackend::releaseResources() {
         _descriptorPool = VK_NULL_HANDLE;
     }
 
+    _allocator.destroyAll();
     _isInitialized = false;
 }
 }

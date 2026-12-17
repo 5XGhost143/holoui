@@ -9,6 +9,7 @@ namespace {
 constexpr float kByteScale = 255.0f;
 constexpr float kFullCircleDegrees = 360.0f;
 constexpr float kPercentScale = 100.0f;
+constexpr float kDegreesToRadians = 3.14159265358979323846f / 180.0f;
 constexpr int kMaxHexNibble = 15;
 constexpr int kHexNibbleExpand = 17;
 constexpr int kMaxHexByte = 255;
@@ -74,6 +75,60 @@ float hueToChannel(float p, float q, float t) {
         return p + (q - p) * (2.0f / 3.0f - wrapped) * 6.0f;
     }
     return p;
+}
+
+float srgbToLinear(float c) {
+    const float clamped = clampUnit(c);
+    if (clamped <= 0.04045f) {
+        return clamped / 12.92f;
+    }
+    return std::pow((clamped + 0.055f) / 1.055f, 2.4f);
+}
+
+float linearToSrgb(float c) {
+    const float clamped = clampUnit(c);
+    if (clamped <= 0.0031308f) {
+        return clamped * 12.92f;
+    }
+    return 1.055f * std::pow(clamped, 1.0f / 2.4f) - 0.055f;
+}
+
+struct Oklab {
+    float l = 0.0f;
+    float a = 0.0f;
+    float b = 0.0f;
+};
+
+Oklab srgbToOklab(const Color& color) {
+    const float rLin = srgbToLinear(color.r);
+    const float gLin = srgbToLinear(color.g);
+    const float bLin = srgbToLinear(color.b);
+
+    const float l = std::cbrt(0.4122214708f * rLin + 0.5363325363f * gLin + 0.0514459929f * bLin);
+    const float m = std::cbrt(0.2119034982f * rLin + 0.6806995451f * gLin + 0.1073969566f * bLin);
+    const float s = std::cbrt(0.0883024619f * rLin + 0.2817188376f * gLin + 0.6299787005f * bLin);
+
+    return {
+        0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+        1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+        0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s
+    };
+}
+
+Color oklabToSrgb(const Oklab& lab, float alpha) {
+    const float lPrime = lab.l + 0.3963377774f * lab.a + 0.2158037573f * lab.b;
+    const float mPrime = lab.l - 0.1055613458f * lab.a - 0.0638541728f * lab.b;
+    const float sPrime = lab.l - 0.0894841775f * lab.a - 1.2914855480f * lab.b;
+
+    const float l = lPrime * lPrime * lPrime;
+    const float m = mPrime * mPrime * mPrime;
+    const float s = sPrime * sPrime * sPrime;
+
+    const float rLin = +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s;
+    const float gLin = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
+    const float bLin = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
+
+    return Color(linearToSrgb(rLin), linearToSrgb(gLin), linearToSrgb(bLin), clampUnit(alpha));
 }
 }
 
@@ -163,5 +218,30 @@ Color hsl(float hueDegrees, float saturationPercent, float lightnessPercent, flo
     const float green = hueToChannel(p, q, h);
     const float blue = hueToChannel(p, q, h - 1.0f / 3.0f);
     return Color(red, green, blue, clampUnit(alpha));
+}
+
+Color oklch(float lightness, float chroma, float hueDegrees, float alpha) {
+    const float safeL = clampUnit(lightness > 1.0f ? lightness / kPercentScale : lightness);
+    const float safeC = std::isfinite(chroma) ? std::max(0.0f, chroma) : 0.0f;
+    const float safeH = std::isfinite(hueDegrees) ? hueDegrees * kDegreesToRadians : 0.0f;
+    const Oklab lab{
+        safeL,
+        safeC * std::cos(safeH),
+        safeC * std::sin(safeH)
+    };
+    return oklabToSrgb(lab, alpha);
+}
+
+Color colorMix(const Color& first, const Color& second, float factor) {
+    const float t = clampUnit(factor);
+    const Oklab labA = srgbToOklab(first);
+    const Oklab labB = srgbToOklab(second);
+    const Oklab mixed{
+        labA.l + (labB.l - labA.l) * t,
+        labA.a + (labB.a - labA.a) * t,
+        labA.b + (labB.b - labA.b) * t
+    };
+    const float mixedAlpha = clampUnit(first.a) + (clampUnit(second.a) - clampUnit(first.a)) * t;
+    return oklabToSrgb(mixed, mixedAlpha);
 }
 }

@@ -15,6 +15,7 @@
 
 namespace holo {
 struct TextLayoutResult;
+struct TextStyle;
 
 class DrawList {
 public:
@@ -69,16 +70,37 @@ public:
         const Vec2& origin,
         const Color& color,
         const Shadow& textShadow = Shadow());
+    void addTextLayout(
+        const TextLayoutResult& layout,
+        const Vec2& origin,
+        const TextStyle& style);
     void addTriangle(
         const DrawVertex& first,
         const DrawVertex& second,
         const DrawVertex& third);
+    void addPolyline(
+        std::span<const Vec2> points,
+        float thickness,
+        const Color& color,
+        bool closed = false);
+    void addPolygonFill(
+        std::span<const Vec2> points,
+        const Color& color);
+    void addArcStroke(
+        const Vec2& center,
+        float radius,
+        float startAngleRadians,
+        float sweepRadians,
+        float thickness,
+        const Color& color,
+        int segments = 32);
     void rescaleTextureUvs(TextureId textureId, float scaleX, float scaleY);
 
     std::span<const DrawVertex> vertices() const;
     std::span<const uint32_t> indices() const;
     std::span<const DrawCommand> commands() const;
 
+    uint64_t frameHash() const;
     bool isEmpty() const;
 
 private:

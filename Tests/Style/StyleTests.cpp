@@ -203,3 +203,58 @@ HOLO_TEST(FluentOverloads_WhenCenterPassedToJustifyAndStartPassedToAlign_MapsAxe
     HOLO_EXPECT(computed.alignSelf.has_value());
     HOLO_EXPECT(*computed.alignSelf == holo::AlignMode::End);
 }
+
+HOLO_TEST(ModernTokensUnitsAndVariants_WhenColorMixCqwReducedMotionUsed_ResolvesAccurately) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+    holo::setVar("primary", "#ff0000");
+    holo::setVar("secondary", "#0000ff");
+
+    const holo::StyleVariants<int> variants = holo::StyleVariants<int>(holo::style().padding(8))
+        .add(1, holo::style().background(holo::withAlpha(holo::var("primary"), 0.5f)))
+        .add(2, holo::style().background(holo::colorMix(holo::var("primary"), holo::var("secondary"), 0.5f)));
+
+    const auto panel = variants.resolve(2)
+        .width(holo::Length::cqw(50.0f))
+        .height(holo::Length::cqh(25.0f))
+        .when(holo::reducedMotion, holo::style().opacity(0.8f));
+
+    holo::StyleResolveContext eval;
+    eval.containerWidth = 400.0f;
+    eval.containerHeight = 200.0f;
+    eval.viewportSize = ui.viewportSize();
+    eval.store = &ui.styleStore();
+    eval.reducedMotion = true;
+
+    const holo::ComputedStyle computed = holo::ComputedStyle::resolve(panel, nullptr, eval);
+    ui.endFrame();
+
+    HOLO_EXPECT(computed.width.has_value());
+    HOLO_EXPECT_NEAR(*computed.width, 200.0f, 0.01f);
+    HOLO_EXPECT(computed.height.has_value());
+    HOLO_EXPECT_NEAR(*computed.height, 50.0f, 0.01f);
+    HOLO_EXPECT_NEAR(computed.opacity, 0.8f, 0.01f);
+    HOLO_EXPECT(computed.background.startColor.r > 0.2f && computed.background.startColor.b > 0.2f);
+
+    const holo::ComputedStyle alphaComputed = ui.resolveStyle(variants.resolve(1));
+    HOLO_EXPECT_NEAR(alphaComputed.background.startColor.a, 0.5f, 0.01f);
+}
+
+HOLO_TEST(RareDataInheritance_WhenParentHasScrollAndTabularNums_InheritsTextOnlyNotOverflow) {
+    holo::StyleResolveContext eval;
+    const holo::Style parentStyle = holo::style()
+        .overflow(holo::Scroll)
+        .shadow(0.0f, 4.0f, 8.0f, "#00000080")
+        .tabularNums(true)
+        .whiteSpace(holo::WhiteSpace::PreWrap);
+    const holo::ComputedStyle parentComputed = holo::ComputedStyle::resolve(parentStyle, nullptr, eval);
+    const holo::ComputedStyle childComputed = holo::ComputedStyle::resolve(
+        holo::style().padding(4),
+        &parentComputed,
+        eval);
+
+    HOLO_EXPECT(childComputed.rare->overflow == holo::OverflowMode::Visible);
+    HOLO_EXPECT(!childComputed.rare->outerShadow.isVisible());
+    HOLO_EXPECT(childComputed.rare->tabularNums);
+    HOLO_EXPECT(childComputed.rare->whiteSpace == holo::WhiteSpace::PreWrap);
+}

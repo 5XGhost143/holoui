@@ -1,5 +1,7 @@
 #include "Motion/MotionEngine.h"
 
+#include "Layout/LayoutEngine.h"
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -44,14 +46,20 @@ Brush lerpBrush(const Brush& a, const Brush& b, float t) {
     if (a.kind == BrushKind::None && b.kind == BrushKind::None) {
         return Brush::none();
     }
-    const Brush effectiveA = a.kind == BrushKind::None
-        ? Brush{b.kind, Color(b.startColor.r, b.startColor.g, b.startColor.b, 0.0f),
-            Color(b.endColor.r, b.endColor.g, b.endColor.b, 0.0f), b.angleDegrees}
-        : a;
-    const Brush effectiveB = b.kind == BrushKind::None
-        ? Brush{a.kind, Color(a.startColor.r, a.startColor.g, a.startColor.b, 0.0f),
-            Color(a.endColor.r, a.endColor.g, a.endColor.b, 0.0f), a.angleDegrees}
-        : b;
+    Brush effectiveA = a;
+    if (a.kind == BrushKind::None) {
+        effectiveA = b;
+        effectiveA.startColor = Color(b.startColor.r, b.startColor.g, b.startColor.b, 0.0f);
+        effectiveA.midColor = Color(b.midColor.r, b.midColor.g, b.midColor.b, 0.0f);
+        effectiveA.endColor = Color(b.endColor.r, b.endColor.g, b.endColor.b, 0.0f);
+    }
+    Brush effectiveB = b;
+    if (b.kind == BrushKind::None) {
+        effectiveB = a;
+        effectiveB.startColor = Color(a.startColor.r, a.startColor.g, a.startColor.b, 0.0f);
+        effectiveB.midColor = Color(a.midColor.r, a.midColor.g, a.midColor.b, 0.0f);
+        effectiveB.endColor = Color(a.endColor.r, a.endColor.g, a.endColor.b, 0.0f);
+    }
 
     Brush out;
     out.kind = t < 0.5f ? effectiveA.kind : effectiveB.kind;
@@ -93,36 +101,80 @@ bool findTransitionRule(
     const Style& style,
     TransitionProperty targetProp,
     float& outDuration,
-    EasingCurve& outCurve) {
+    EasingCurve& outCurve,
+    float& outDelay) {
     bool found = false;
     for (const Style::TransitionSpec& spec : style.transitions()) {
         if (spec.property == TransitionProperty::All || spec.property == targetProp) {
             outDuration = spec.durationSeconds;
             outCurve = spec.curve;
+            outDelay = spec.delaySeconds;
             found = spec.durationSeconds > 0.0f;
         }
     }
     return found;
 }
 
+float computeSiblingDelay(std::span<const LayoutNode> nodes, size_t idx, float staggerSeconds) {
+    if (staggerSeconds <= 0.0f) {
+        return 0.0f;
+    }
+    const NodeId parentId = nodes[idx].parent;
+    if (parentId == kInvalidNode) {
+        return 0.0f;
+    }
+    const LayoutNode& parent = nodes[static_cast<size_t>(parentId)];
+    size_t siblingIndex = 0;
+    for (size_t c = 0; c < parent.children.size(); c++) {
+        if (static_cast<size_t>(parent.children[c]) == idx) {
+            siblingIndex = c;
+            break;
+        }
+    }
+    return static_cast<float>(siblingIndex) * staggerSeconds;
+}
+
+float computeScrollDrivenProgress(
+    std::span<const LayoutNode> nodes,
+    size_t idx,
+    float overrideRange) {
+    NodeId cursor = static_cast<NodeId>(idx);
+    while (cursor != kInvalidNode) {
+        const LayoutNode& current = nodes[static_cast<size_t>(cursor)];
+        if (current.computed.rare->overflow == OverflowMode::Scroll) {
+            const float range = overrideRange > 0.0f
+                ? overrideRange
+                : current.maxScroll.y;
+            if (range > 0.001f) {
+                return std::clamp(current.scrollOffset.y / range, 0.0f, 1.0f);
+            }
+            return 0.0f;
+        }
+        cursor = current.parent;
+    }
+    return 0.0f;
+}
+
 Style buildCombinedNodeStyle(std::span<const LayoutNode> nodes, size_t idx) {
     const LayoutNode& current = nodes[idx];
-    Style combined = current.defaultStyle;
-    if (current.parent != kInvalidNode) {
-        std::vector<NodeId> ancestors;
-        NodeId cursor = current.parent;
-        while (cursor != kInvalidNode) {
-            ancestors.push_back(cursor);
-            cursor = nodes[static_cast<size_t>(cursor)].parent;
+    const Style* defPtr = current.sharedDefaultStyle;
+    if (!current.hasAncestorChildRules) {
+        return defPtr != nullptr ? defPtr->mergedWith(current.declaredStyle) : current.declaredStyle;
+    }
+    Style combined = defPtr != nullptr ? *defPtr : Style();
+    std::vector<NodeId> ancestors;
+    NodeId cursor = current.parent;
+    while (cursor != kInvalidNode) {
+        ancestors.push_back(cursor);
+        cursor = nodes[static_cast<size_t>(cursor)].parent;
+    }
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+        const LayoutNode& anc = nodes[static_cast<size_t>(*it)];
+        if (anc.sharedDefaultStyle != nullptr && anc.sharedDefaultStyle->hasChildRules()) {
+            combined = combined.mergedWith(anc.sharedDefaultStyle->childStyleFor(current.widgetType));
         }
-        for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
-            const LayoutNode& anc = nodes[static_cast<size_t>(*it)];
-            if (anc.defaultStyle.hasChildRules()) {
-                combined = combined.mergedWith(anc.defaultStyle.childStyleFor(current.widgetType));
-            }
-            if (anc.declaredStyle.hasChildRules()) {
-                combined = combined.mergedWith(anc.declaredStyle.childStyleFor(current.widgetType));
-            }
+        if (anc.declaredStyle.hasChildRules()) {
+            combined = combined.mergedWith(anc.declaredStyle.childStyleFor(current.widgetType));
         }
     }
     return combined.mergedWith(current.declaredStyle);
@@ -135,7 +187,7 @@ MotionEngine::AnimatableValues MotionEngine::extractValues(const ComputedStyle& 
     v.textColor = style.textColor;
     v.borderColor = style.borderColor;
     v.radii = style.radii;
-    v.outerShadow = style.outerShadow;
+    v.outerShadow = style.rare->outerShadow;
     v.opacity = style.opacity;
     v.translate = style.translate;
     v.scale = style.scale;
@@ -143,66 +195,125 @@ MotionEngine::AnimatableValues MotionEngine::extractValues(const ComputedStyle& 
     return v;
 }
 
-void MotionEngine::writeValues(const AnimatableValues& values, ComputedStyle& outStyle) {
+void MotionEngine::writeValues(
+    const AnimatableValues& values,
+    ComputedStyle& outStyle,
+    FrameArena& arena) {
     outStyle.background = values.background;
     outStyle.textColor = values.textColor;
     outStyle.borderColor = values.borderColor;
     outStyle.radii = values.radii;
-    outStyle.outerShadow = values.outerShadow;
+    outStyle.applyAnimatedOuterShadow(values.outerShadow, &arena);
     outStyle.opacity = values.opacity;
     outStyle.translate = values.translate;
     outStyle.scale = values.scale;
     outStyle.rotateDegrees = values.rotateDegrees;
 }
 
-void MotionEngine::step(
+template <typename ResolveStyleFn>
+void MotionEngine::stepImpl(
     std::span<LayoutNode> nodes,
+    ResolveStyleFn&& resolveStyleFn,
     float deltaSeconds,
     uint64_t frameIndex,
     const Vec2& viewportSize,
     float rootFontSize,
-    const StyleStore& store) {
+    const StyleStore& store,
+    bool reducedMotion) {
+    if (_motionArena.bytesUsed() > 0) {
+        _motionArena.reset();
+    }
     for (size_t i = 0; i < nodes.size(); i++) {
         LayoutNode& node = nodes[i];
         if (node.stableKey == 0) {
             continue;
         }
 
-        const Style effectiveStyle = buildCombinedNodeStyle(nodes, i);
-        const bool hasTransitions = !effectiveStyle._transitions.empty();
-        const bool hasAnimation = effectiveStyle._animation.has_value() &&
-            effectiveStyle._animation->frames != nullptr &&
-            !effectiveStyle._animation->frames->stops().empty() &&
-            effectiveStyle._animation->durationSeconds > 0.0f;
+        const Style& effectiveStyle = resolveStyleFn(i);
+        const Style::RareData* rare = effectiveStyle.rareData();
+        const bool hasTransitions = !reducedMotion && rare != nullptr && !rare->transitions.empty();
+        const bool hasStarting = !reducedMotion && rare != nullptr && rare->startingStyle != nullptr;
+        const bool hasLayoutTrans = !reducedMotion && rare != nullptr && rare->layoutTransition.has_value() &&
+            rare->layoutTransition->durationSeconds > 0.0f;
+        const bool hasAnimation = rare != nullptr && rare->animation.has_value() &&
+            rare->animation->frames != nullptr &&
+            !rare->animation->frames->stops().empty() &&
+            (rare->animation->scrollDriven ||
+                (!reducedMotion && rare->animation->durationSeconds > 0.0f));
 
-        if (!hasTransitions && !hasAnimation) {
-            auto existing = _states.find(node.stableKey);
-            if (existing != _states.end()) {
-                existing->second.current = extractValues(node.computed);
-                existing->second.target = existing->second.current;
-                existing->second.lastSeenFrame = frameIndex;
+        if (!hasTransitions && !hasAnimation && !hasStarting && !hasLayoutTrans) {
+            if (!_states.empty()) {
+                if (NodeMotionState* existing = _states.find(node.stableKey)) {
+                    existing->current = extractValues(node.computed);
+                    existing->target = existing->current;
+                    existing->previousLayoutBox = node.borderBox;
+                    existing->hasLayoutBox = true;
+                    existing->lastSeenFrame = frameIndex;
+                }
             }
             continue;
         }
 
         NodeMotionState& state = _states[node.stableKey];
         const AnimatableValues desired = extractValues(node.computed);
+        const float siblingDelay = computeSiblingDelay(
+            nodes,
+            i,
+            rare->staggerSeconds.value_or(0.0f));
 
         if (!state.initialized) {
-            state.current = desired;
-            state.start = desired;
-            state.target = desired;
             state.initialized = true;
             state.lastSeenFrame = frameIndex;
+            state.previousLayoutBox = node.borderBox;
+            state.hasLayoutBox = true;
+
+            if (hasStarting && (hasTransitions || !rare->transitions.empty())) {
+                const ComputedStyle* parentComputed = node.parent != kInvalidNode
+                    ? &nodes[static_cast<size_t>(node.parent)].computed
+                    : nullptr;
+                StyleResolveContext startEval;
+                startEval.parentSize = node.parent != kInvalidNode
+                    ? Vec2(
+                        nodes[static_cast<size_t>(node.parent)].contentBox.width,
+                        nodes[static_cast<size_t>(node.parent)].contentBox.height)
+                    : viewportSize;
+                startEval.viewportSize = viewportSize;
+                startEval.rootFontSize = rootFontSize;
+                startEval.store = &store;
+                startEval.arena = &_motionArena;
+                startEval.reducedMotion = reducedMotion;
+
+                const ComputedStyle startComputed = ComputedStyle::resolve(
+                    effectiveStyle.mergedWith(*rare->startingStyle),
+                    parentComputed,
+                    startEval);
+                const AnimatableValues startValues = extractValues(startComputed);
+                state.current = startValues;
+                state.start = startValues;
+                state.target = startValues;
+                applyTransitions(effectiveStyle, state, desired, deltaSeconds, siblingDelay);
+                writeValues(state.current, node.computed, _motionArena);
+            } else {
+                state.current = desired;
+                state.start = desired;
+                state.target = desired;
+            }
         } else {
             state.lastSeenFrame = frameIndex;
             if (hasTransitions) {
-                applyTransitions(effectiveStyle, state, desired, deltaSeconds);
-                writeValues(state.current, node.computed);
+                applyTransitions(effectiveStyle, state, desired, deltaSeconds, siblingDelay);
+                writeValues(state.current, node.computed, _motionArena);
             } else {
                 state.current = desired;
                 state.target = desired;
             }
+        }
+
+        if (hasLayoutTrans) {
+            applyLayoutTransition(effectiveStyle, state, node, deltaSeconds, reducedMotion);
+        } else {
+            state.previousLayoutBox = node.borderBox;
+            state.hasLayoutBox = true;
         }
 
         if (hasAnimation) {
@@ -216,6 +327,8 @@ void MotionEngine::step(
                 : viewportSize;
 
             applyKeyframeAnimation(
+                nodes,
+                i,
                 effectiveStyle,
                 parentComputed,
                 parentSize,
@@ -228,11 +341,104 @@ void MotionEngine::step(
         }
     }
 
-    for (auto it = _states.begin(); it != _states.end();) {
-        if (frameIndex > it->second.lastSeenFrame + 2) {
-            it = _states.erase(it);
+    if (!_states.empty()) {
+        _states.eraseIf([frameIndex](uint64_t, const NodeMotionState& st) {
+            return frameIndex > st.lastSeenFrame + 2;
+        });
+    }
+}
+
+void MotionEngine::step(
+    std::span<LayoutNode> nodes,
+    float deltaSeconds,
+    uint64_t frameIndex,
+    const Vec2& viewportSize,
+    float rootFontSize,
+    const StyleStore& store,
+    bool reducedMotion) {
+    Style scratchStyle;
+    stepImpl(
+        nodes,
+        [&nodes, &scratchStyle](size_t idx) -> const Style& {
+            scratchStyle = buildCombinedNodeStyle(nodes, idx);
+            return scratchStyle;
+        },
+        deltaSeconds,
+        frameIndex,
+        viewportSize,
+        rootFontSize,
+        store,
+        reducedMotion);
+}
+
+void MotionEngine::step(
+    LayoutEngine& layout,
+    float deltaSeconds,
+    uint64_t frameIndex,
+    const Vec2& viewportSize,
+    float rootFontSize,
+    const StyleStore& store,
+    bool reducedMotion) {
+    stepImpl(
+        layout.nodesMutable(),
+        [&layout](size_t idx) -> const Style& {
+            return layout.effectiveStyle(static_cast<NodeId>(idx));
+        },
+        deltaSeconds,
+        frameIndex,
+        viewportSize,
+        rootFontSize,
+        store,
+        reducedMotion);
+}
+
+void MotionEngine::applyLayoutTransition(
+    const Style& effectiveStyle,
+    NodeMotionState& state,
+    LayoutNode& node,
+    float deltaSeconds,
+    bool reducedMotion) {
+    const Style::RareData* rare = effectiveStyle.rareData();
+    if (reducedMotion || rare == nullptr || !rare->layoutTransition.has_value()) {
+        state.previousLayoutBox = node.borderBox;
+        state.hasLayoutBox = true;
+        return;
+    }
+
+    if (!state.hasLayoutBox) {
+        state.previousLayoutBox = node.borderBox;
+        state.hasLayoutBox = true;
+        return;
+    }
+
+    const float dx = state.previousLayoutBox.x - node.borderBox.x;
+    const float dy = state.previousLayoutBox.y - node.borderBox.y;
+    if (std::fabs(dx) > 0.5f || std::fabs(dy) > 0.5f) {
+        Vec2 currentOffset;
+        if (state.layoutTrack.active) {
+            const float eased = state.layoutTrack.curve.evaluate(
+                state.layoutTrack.elapsed / state.layoutTrack.duration);
+            currentOffset = lerpVec2(state.layoutOffsetStart, Vec2(0.0f, 0.0f), eased);
+        }
+        state.layoutOffsetStart = Vec2(dx + currentOffset.x, dy + currentOffset.y);
+        state.layoutTrack.duration = rare->layoutTransition->durationSeconds;
+        state.layoutTrack.curve = rare->layoutTransition->curve;
+        state.layoutTrack.elapsed = 0.0f;
+        state.layoutTrack.delayRemaining = 0.0f;
+        state.layoutTrack.active = state.layoutTrack.duration > 0.0f;
+    }
+    state.previousLayoutBox = node.borderBox;
+
+    if (state.layoutTrack.active) {
+        state.layoutTrack.elapsed += deltaSeconds;
+        if (state.layoutTrack.elapsed >= state.layoutTrack.duration) {
+            state.layoutTrack.active = false;
         } else {
-            ++it;
+            const float eased = state.layoutTrack.curve.evaluate(
+                state.layoutTrack.elapsed / state.layoutTrack.duration);
+            const Vec2 deltaOffset = lerpVec2(state.layoutOffsetStart, Vec2(0.0f, 0.0f), eased);
+            node.computed.translate.x += deltaOffset.x;
+            node.computed.translate.y += deltaOffset.y;
         }
     }
 }
@@ -241,7 +447,8 @@ void MotionEngine::applyTransitions(
     const Style& effectiveStyle,
     NodeMotionState& state,
     const AnimatableValues& desired,
-    float deltaSeconds) {
+    float deltaSeconds,
+    float extraDelaySeconds) {
     auto updateChannel = [&](
         TransitionProperty prop,
         ChannelTrack& track,
@@ -250,8 +457,9 @@ void MotionEngine::applyTransitions(
         auto interpolate,
         auto snap) {
         float duration = 0.0f;
+        float specDelay = 0.0f;
         EasingCurve curve;
-        const bool configured = findTransitionRule(effectiveStyle, prop, duration, curve);
+        const bool configured = findTransitionRule(effectiveStyle, prop, duration, curve, specDelay);
         if (!configured) {
             track.active = false;
             snap();
@@ -262,12 +470,23 @@ void MotionEngine::applyTransitions(
             captureStart();
             track.duration = duration;
             track.curve = curve;
+            track.delayRemaining = specDelay + extraDelaySeconds;
             track.elapsed = 0.0f;
             track.active = true;
         }
 
         if (track.active) {
-            track.elapsed += deltaSeconds;
+            float dtRemaining = deltaSeconds;
+            if (track.delayRemaining > 0.0f) {
+                if (dtRemaining <= track.delayRemaining) {
+                    track.delayRemaining -= dtRemaining;
+                    interpolate(0.0f);
+                    return;
+                }
+                dtRemaining -= track.delayRemaining;
+                track.delayRemaining = 0.0f;
+            }
+            track.elapsed += dtRemaining;
             if (track.elapsed >= track.duration) {
                 track.active = false;
                 snap();
@@ -400,6 +619,8 @@ void MotionEngine::applyTransitions(
 }
 
 void MotionEngine::applyKeyframeAnimation(
+    std::span<const LayoutNode> nodes,
+    size_t nodeIndex,
     const Style& effectiveStyle,
     const ComputedStyle* parentComputed,
     const Vec2& parentSize,
@@ -409,23 +630,31 @@ void MotionEngine::applyKeyframeAnimation(
     NodeMotionState& state,
     ComputedStyle& ioComputed,
     float deltaSeconds) {
-    const Style::AnimationSpec& anim = *effectiveStyle._animation;
+    const Style::RareData* rare = effectiveStyle.rareData();
+    if (rare == nullptr || !rare->animation.has_value()) {
+        return;
+    }
+    const Style::AnimationSpec& anim = *rare->animation;
     const auto& stops = anim.frames->stops();
-    if (stops.empty() || anim.durationSeconds <= 0.0f) {
+    if (stops.empty() || (!anim.scrollDriven && anim.durationSeconds <= 0.0f)) {
         return;
     }
 
     float progress = 0.0f;
-    if (anim.iterations == Infinite) {
-        progress = std::fmod(state.keyframeElapsed, anim.durationSeconds) / anim.durationSeconds;
+    if (anim.scrollDriven) {
+        progress = computeScrollDrivenProgress(nodes, nodeIndex, anim.scrollRange);
     } else {
-        const float maxTime = anim.durationSeconds * static_cast<float>(std::max(1, anim.iterations));
-        const float clampedTime = std::min(state.keyframeElapsed, maxTime);
-        progress = (clampedTime >= maxTime)
-            ? 1.0f
-            : std::fmod(clampedTime, anim.durationSeconds) / anim.durationSeconds;
+        if (anim.iterations == Infinite) {
+            progress = std::fmod(state.keyframeElapsed, anim.durationSeconds) / anim.durationSeconds;
+        } else {
+            const float maxTime = anim.durationSeconds * static_cast<float>(std::max(1, anim.iterations));
+            const float clampedTime = std::min(state.keyframeElapsed, maxTime);
+            progress = (clampedTime >= maxTime)
+                ? 1.0f
+                : std::fmod(clampedTime, anim.durationSeconds) / anim.durationSeconds;
+        }
+        state.keyframeElapsed += deltaSeconds;
     }
-    state.keyframeElapsed += deltaSeconds;
 
     size_t upperIdx = 0;
     while (upperIdx < stops.size() && stops[upperIdx].progress < progress) {
@@ -450,6 +679,7 @@ void MotionEngine::applyKeyframeAnimation(
     eval.viewportSize = viewportSize;
     eval.rootFontSize = rootFontSize;
     eval.store = &store;
+    eval.arena = &_motionArena;
 
     const ComputedStyle compA = ComputedStyle::resolve(
         effectiveStyle.mergedWith(firstStop.frameStyle),
@@ -472,14 +702,16 @@ void MotionEngine::applyKeyframeAnimation(
     if (firstStop.frameStyle._borderColor.isSet() || secondStop.frameStyle._borderColor.isSet()) {
         ioComputed.borderColor = lerpColor(compA.borderColor, compB.borderColor, localT);
     }
-    if (firstStop.frameStyle._translateX.isSet() || secondStop.frameStyle._translateX.isSet() ||
-        firstStop.frameStyle._translateY.isSet() || secondStop.frameStyle._translateY.isSet()) {
+    const Style::RareData* r1 = firstStop.frameStyle.rareData();
+    const Style::RareData* r2 = secondStop.frameStyle.rareData();
+    if ((r1 != nullptr && (r1->translateX.isSet() || r1->translateY.isSet())) ||
+        (r2 != nullptr && (r2->translateX.isSet() || r2->translateY.isSet()))) {
         ioComputed.translate = lerpVec2(compA.translate, compB.translate, localT);
     }
-    if (firstStop.frameStyle._scale.has_value() || secondStop.frameStyle._scale.has_value()) {
+    if ((r1 != nullptr && r1->scale.has_value()) || (r2 != nullptr && r2->scale.has_value())) {
         ioComputed.scale = lerpVec2(compA.scale, compB.scale, localT);
     }
-    if (firstStop.frameStyle._rotateDegrees.has_value() || secondStop.frameStyle._rotateDegrees.has_value()) {
+    if ((r1 != nullptr && r1->rotateDegrees.has_value()) || (r2 != nullptr && r2->rotateDegrees.has_value())) {
         ioComputed.rotateDegrees = lerpScalar(compA.rotateDegrees, compB.rotateDegrees, localT);
     }
 }

@@ -21,6 +21,11 @@ struct Color {
         return Color(r, g, b, a * clamped);
     }
 
+    constexpr Color withAlpha(float alphaValue) const {
+        const float clamped = alphaValue < 0.0f ? 0.0f : (alphaValue > 1.0f ? 1.0f : alphaValue);
+        return Color(r, g, b, clamped);
+    }
+
     uint32_t toRgba8() const;
 
     constexpr bool operator==(const Color& other) const {
@@ -37,4 +42,6 @@ struct Color {
 Color rgb(int red, int green, int blue);
 Color rgba(int red, int green, int blue, float alpha);
 Color hsl(float hueDegrees, float saturationPercent, float lightnessPercent, float alpha = 1.0f);
+Color oklch(float lightness, float chroma, float hueDegrees, float alpha = 1.0f);
+Color colorMix(const Color& first, const Color& second, float factor = 0.5f);
 }

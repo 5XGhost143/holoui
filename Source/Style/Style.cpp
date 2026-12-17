@@ -1,9 +1,16 @@
 #include "Style/Style.h"
 
+#include "Memory/HandlePool.h"
+
 #include <algorithm>
 
 namespace holo {
 namespace {
+HandlePool<Style::RareData>& styleRarePool() {
+    static HandlePool<Style::RareData> pool;
+    return pool;
+}
+
 template <typename T>
 void mergeOptional(std::optional<T>& dst, const std::optional<T>& src) {
     if (src.has_value()) {
@@ -22,11 +29,414 @@ void mergeSharedStyle(std::shared_ptr<Style>& dst, const std::shared_ptr<Style>&
         return;
     }
     if (dst == nullptr) {
-        dst = std::make_shared<Style>(*src);
+        dst = src;
     } else {
         dst = std::make_shared<Style>(dst->mergedWith(*src));
     }
 }
+
+void mergeRareData(Style::RareData& out, const Style::RareData& ov) {
+    mergeOptional(out.aspectRatio, ov.aspectRatio);
+    mergeOptional(out.objectFit, ov.objectFit);
+
+    mergeLength(out.outlineWidth, ov.outlineWidth);
+    if (ov.outlineColor.isSet()) {
+        out.outlineColor = ov.outlineColor;
+    }
+    mergeLength(out.outlineOffset, ov.outlineOffset);
+
+    if (ov.accentColor.isSet()) {
+        out.accentColor = ov.accentColor;
+    }
+    if (ov.caretColor.isSet()) {
+        out.caretColor = ov.caretColor;
+    }
+    if (ov.selectionColor.isSet()) {
+        out.selectionColor = ov.selectionColor;
+    }
+
+    mergeLength(out.divideWidth, ov.divideWidth);
+    if (ov.divideColor.isSet()) {
+        out.divideColor = ov.divideColor;
+    }
+
+    mergeOptional(out.gridColumns, ov.gridColumns);
+    mergeOptional(out.gridAutoFlowDense, ov.gridAutoFlowDense);
+    mergeOptional(out.columnStart, ov.columnStart);
+    mergeOptional(out.columnEnd, ov.columnEnd);
+    mergeOptional(out.rowStart, ov.rowStart);
+    mergeOptional(out.rowEnd, ov.rowEnd);
+
+    mergeOptional(out.squircle, ov.squircle);
+    mergeOptional(out.clipShape, ov.clipShape);
+    mergeOptional(out.maskFadeTop, ov.maskFadeTop);
+    mergeOptional(out.maskFadeBottom, ov.maskFadeBottom);
+    mergeOptional(out.outerShadow, ov.outerShadow);
+    mergeOptional(out.secondaryShadow, ov.secondaryShadow);
+    mergeOptional(out.insetShadow, ov.insetShadow);
+    mergeOptional(out.textShadow, ov.textShadow);
+
+    mergeOptional(out.backdropBlur, ov.backdropBlur);
+    mergeOptional(out.blur, ov.blur);
+    mergeOptional(out.brightness, ov.brightness);
+    mergeOptional(out.grayscale, ov.grayscale);
+    mergeOptional(out.saturate, ov.saturate);
+    mergeOptional(out.contrast, ov.contrast);
+    mergeOptional(out.hueRotateDegrees, ov.hueRotateDegrees);
+    mergeOptional(out.sepia, ov.sepia);
+    mergeOptional(out.invert, ov.invert);
+    mergeOptional(out.blendMode, ov.blendMode);
+
+    mergeOptional(out.fontFamily, ov.fontFamily);
+    mergeOptional(out.underlineOffset, ov.underlineOffset);
+    mergeOptional(out.decorationThickness, ov.decorationThickness);
+    mergeOptional(out.textTransform, ov.textTransform);
+    mergeOptional(out.tabularNums, ov.tabularNums);
+    mergeOptional(out.whiteSpace, ov.whiteSpace);
+    if (ov.textGradient.isSet()) {
+        out.textGradient = ov.textGradient;
+    }
+    mergeOptional(out.ellipsis, ov.ellipsis);
+    mergeOptional(out.lineClamp, ov.lineClamp);
+    mergeOptional(out.textBalance, ov.textBalance);
+
+    mergeSharedStyle(out.hoverStyle, ov.hoverStyle);
+    mergeSharedStyle(out.activeStyle, ov.activeStyle);
+    mergeSharedStyle(out.focusStyle, ov.focusStyle);
+    mergeSharedStyle(out.focusVisibleStyle, ov.focusVisibleStyle);
+    mergeSharedStyle(out.disabledStyle, ov.disabledStyle);
+    mergeSharedStyle(out.checkedStyle, ov.checkedStyle);
+    mergeSharedStyle(out.startingStyle, ov.startingStyle);
+
+    if (!ov.conditionalRules.empty()) {
+        out.conditionalRules.insert(
+            out.conditionalRules.end(),
+            ov.conditionalRules.begin(),
+            ov.conditionalRules.end());
+    }
+    if (!ov.childRules.empty()) {
+        out.childRules.insert(
+            out.childRules.end(),
+            ov.childRules.begin(),
+            ov.childRules.end());
+    }
+
+    mergeLength(out.translateX, ov.translateX);
+    mergeLength(out.translateY, ov.translateY);
+    mergeOptional(out.scale, ov.scale);
+    mergeOptional(out.rotateDegrees, ov.rotateDegrees);
+    mergeOptional(out.rotateXDegrees, ov.rotateXDegrees);
+    mergeOptional(out.rotateYDegrees, ov.rotateYDegrees);
+    mergeOptional(out.skewDegrees, ov.skewDegrees);
+    mergeOptional(out.perspective, ov.perspective);
+    mergeOptional(out.transformOrigin, ov.transformOrigin);
+
+    if (!ov.transitions.empty()) {
+        out.transitions.insert(
+            out.transitions.end(),
+            ov.transitions.begin(),
+            ov.transitions.end());
+    }
+    mergeOptional(out.transitionDelaySeconds, ov.transitionDelaySeconds);
+    mergeOptional(out.staggerSeconds, ov.staggerSeconds);
+    mergeOptional(out.layoutTransition, ov.layoutTransition);
+    mergeOptional(out.viewTransitionName, ov.viewTransitionName);
+    mergeOptional(out.animation, ov.animation);
+
+    mergeOptional(out.overflow, ov.overflow);
+    mergeOptional(out.smoothScroll, ov.smoothScroll);
+    mergeOptional(out.scrollSnap, ov.scrollSnap);
+    mergeOptional(out.scrollSnapAlign, ov.scrollSnapAlign);
+    mergeOptional(out.overscrollContain, ov.overscrollContain);
+    mergeOptional(out.scrollbarWidth, ov.scrollbarWidth);
+    if (ov.scrollbarColor.isSet()) {
+        out.scrollbarColor = ov.scrollbarColor;
+    }
+    mergeOptional(out.scrollbarGutterStable, ov.scrollbarGutterStable);
+    mergeOptional(out.userSelect, ov.userSelect);
+
+    mergeOptional(out.anchorName, ov.anchorName);
+    mergeOptional(out.positionAnchor, ov.positionAnchor);
+    mergeOptional(out.positionAreaY, ov.positionAreaY);
+    mergeOptional(out.positionAreaX, ov.positionAreaX);
+    mergeOptional(out.windowDragRegion, ov.windowDragRegion);
+}
+}
+
+Style::Style(const Style& other)
+    : _width(other._width),
+      _height(other._height),
+      _minWidth(other._minWidth),
+      _maxWidth(other._maxWidth),
+      _minHeight(other._minHeight),
+      _maxHeight(other._maxHeight),
+      _paddingTop(other._paddingTop),
+      _paddingRight(other._paddingRight),
+      _paddingBottom(other._paddingBottom),
+      _paddingLeft(other._paddingLeft),
+      _marginTop(other._marginTop),
+      _marginRight(other._marginRight),
+      _marginBottom(other._marginBottom),
+      _marginLeft(other._marginLeft),
+      _borderWidth(other._borderWidth),
+      _borderColor(other._borderColor),
+      _borderStyle(other._borderStyle),
+      _background(other._background),
+      _textColor(other._textColor),
+      _opacity(other._opacity),
+      _display(other._display),
+      _flexDirection(other._flexDirection),
+      _rowGap(other._rowGap),
+      _columnGap(other._columnGap),
+      _justifyContent(other._justifyContent),
+      _alignItems(other._alignItems),
+      _alignSelf(other._alignSelf),
+      _flexGrow(other._flexGrow),
+      _flexShrink(other._flexShrink),
+      _flexWrap(other._flexWrap),
+      _radiusTopLeft(other._radiusTopLeft),
+      _radiusTopRight(other._radiusTopRight),
+      _radiusBottomRight(other._radiusBottomRight),
+      _radiusBottomLeft(other._radiusBottomLeft),
+      _fontSize(other._fontSize),
+      _fontWeight(other._fontWeight),
+      _lineHeight(other._lineHeight),
+      _letterSpacing(other._letterSpacing),
+      _textAlign(other._textAlign),
+      _textDecoration(other._textDecoration),
+      _textWrap(other._textWrap),
+      _cursor(other._cursor),
+      _pointerEvents(other._pointerEvents),
+      _zIndex(other._zIndex),
+      _positionMode(other._positionMode),
+      _top(other._top),
+      _right(other._right),
+      _bottom(other._bottom),
+      _left(other._left),
+      _visible(other._visible),
+      _rareHandle(other._rareHandle),
+      _isEmpty(other._isEmpty) {
+    if (_rareHandle != 0) {
+        styleRarePool().retain(_rareHandle);
+    }
+}
+
+Style::Style(Style&& other) noexcept
+    : _width(std::move(other._width)),
+      _height(std::move(other._height)),
+      _minWidth(std::move(other._minWidth)),
+      _maxWidth(std::move(other._maxWidth)),
+      _minHeight(std::move(other._minHeight)),
+      _maxHeight(std::move(other._maxHeight)),
+      _paddingTop(std::move(other._paddingTop)),
+      _paddingRight(std::move(other._paddingRight)),
+      _paddingBottom(std::move(other._paddingBottom)),
+      _paddingLeft(std::move(other._paddingLeft)),
+      _marginTop(std::move(other._marginTop)),
+      _marginRight(std::move(other._marginRight)),
+      _marginBottom(std::move(other._marginBottom)),
+      _marginLeft(std::move(other._marginLeft)),
+      _borderWidth(std::move(other._borderWidth)),
+      _borderColor(std::move(other._borderColor)),
+      _borderStyle(other._borderStyle),
+      _background(std::move(other._background)),
+      _textColor(std::move(other._textColor)),
+      _opacity(other._opacity),
+      _display(other._display),
+      _flexDirection(other._flexDirection),
+      _rowGap(std::move(other._rowGap)),
+      _columnGap(std::move(other._columnGap)),
+      _justifyContent(other._justifyContent),
+      _alignItems(other._alignItems),
+      _alignSelf(other._alignSelf),
+      _flexGrow(other._flexGrow),
+      _flexShrink(other._flexShrink),
+      _flexWrap(other._flexWrap),
+      _radiusTopLeft(std::move(other._radiusTopLeft)),
+      _radiusTopRight(std::move(other._radiusTopRight)),
+      _radiusBottomRight(std::move(other._radiusBottomRight)),
+      _radiusBottomLeft(std::move(other._radiusBottomLeft)),
+      _fontSize(std::move(other._fontSize)),
+      _fontWeight(other._fontWeight),
+      _lineHeight(other._lineHeight),
+      _letterSpacing(std::move(other._letterSpacing)),
+      _textAlign(other._textAlign),
+      _textDecoration(other._textDecoration),
+      _textWrap(other._textWrap),
+      _cursor(other._cursor),
+      _pointerEvents(other._pointerEvents),
+      _zIndex(other._zIndex),
+      _positionMode(other._positionMode),
+      _top(std::move(other._top)),
+      _right(std::move(other._right)),
+      _bottom(std::move(other._bottom)),
+      _left(std::move(other._left)),
+      _visible(other._visible),
+      _rareHandle(other._rareHandle),
+      _isEmpty(other._isEmpty) {
+    other._rareHandle = 0;
+    other._isEmpty = true;
+}
+
+Style& Style::operator=(const Style& other) {
+    if (this == &other) {
+        return *this;
+    }
+    if (other._rareHandle != 0) {
+        styleRarePool().retain(other._rareHandle);
+    }
+    if (_rareHandle != 0) {
+        styleRarePool().release(_rareHandle);
+    }
+    _width = other._width;
+    _height = other._height;
+    _minWidth = other._minWidth;
+    _maxWidth = other._maxWidth;
+    _minHeight = other._minHeight;
+    _maxHeight = other._maxHeight;
+    _paddingTop = other._paddingTop;
+    _paddingRight = other._paddingRight;
+    _paddingBottom = other._paddingBottom;
+    _paddingLeft = other._paddingLeft;
+    _marginTop = other._marginTop;
+    _marginRight = other._marginRight;
+    _marginBottom = other._marginBottom;
+    _marginLeft = other._marginLeft;
+    _borderWidth = other._borderWidth;
+    _borderColor = other._borderColor;
+    _borderStyle = other._borderStyle;
+    _background = other._background;
+    _textColor = other._textColor;
+    _opacity = other._opacity;
+    _display = other._display;
+    _flexDirection = other._flexDirection;
+    _rowGap = other._rowGap;
+    _columnGap = other._columnGap;
+    _justifyContent = other._justifyContent;
+    _alignItems = other._alignItems;
+    _alignSelf = other._alignSelf;
+    _flexGrow = other._flexGrow;
+    _flexShrink = other._flexShrink;
+    _flexWrap = other._flexWrap;
+    _radiusTopLeft = other._radiusTopLeft;
+    _radiusTopRight = other._radiusTopRight;
+    _radiusBottomRight = other._radiusBottomRight;
+    _radiusBottomLeft = other._radiusBottomLeft;
+    _fontSize = other._fontSize;
+    _fontWeight = other._fontWeight;
+    _lineHeight = other._lineHeight;
+    _letterSpacing = other._letterSpacing;
+    _textAlign = other._textAlign;
+    _textDecoration = other._textDecoration;
+    _textWrap = other._textWrap;
+    _cursor = other._cursor;
+    _pointerEvents = other._pointerEvents;
+    _zIndex = other._zIndex;
+    _positionMode = other._positionMode;
+    _top = other._top;
+    _right = other._right;
+    _bottom = other._bottom;
+    _left = other._left;
+    _visible = other._visible;
+    _rareHandle = other._rareHandle;
+    _isEmpty = other._isEmpty;
+    return *this;
+}
+
+Style& Style::operator=(Style&& other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+    if (_rareHandle != 0) {
+        styleRarePool().release(_rareHandle);
+    }
+    _width = std::move(other._width);
+    _height = std::move(other._height);
+    _minWidth = std::move(other._minWidth);
+    _maxWidth = std::move(other._maxWidth);
+    _minHeight = std::move(other._minHeight);
+    _maxHeight = std::move(other._maxHeight);
+    _paddingTop = std::move(other._paddingTop);
+    _paddingRight = std::move(other._paddingRight);
+    _paddingBottom = std::move(other._paddingBottom);
+    _paddingLeft = std::move(other._paddingLeft);
+    _marginTop = std::move(other._marginTop);
+    _marginRight = std::move(other._marginRight);
+    _marginBottom = std::move(other._marginBottom);
+    _marginLeft = std::move(other._marginLeft);
+    _borderWidth = std::move(other._borderWidth);
+    _borderColor = std::move(other._borderColor);
+    _borderStyle = other._borderStyle;
+    _background = std::move(other._background);
+    _textColor = std::move(other._textColor);
+    _opacity = other._opacity;
+    _display = other._display;
+    _flexDirection = other._flexDirection;
+    _rowGap = std::move(other._rowGap);
+    _columnGap = std::move(other._columnGap);
+    _justifyContent = other._justifyContent;
+    _alignItems = other._alignItems;
+    _alignSelf = other._alignSelf;
+    _flexGrow = other._flexGrow;
+    _flexShrink = other._flexShrink;
+    _flexWrap = other._flexWrap;
+    _radiusTopLeft = std::move(other._radiusTopLeft);
+    _radiusTopRight = std::move(other._radiusTopRight);
+    _radiusBottomRight = std::move(other._radiusBottomRight);
+    _radiusBottomLeft = std::move(other._radiusBottomLeft);
+    _fontSize = std::move(other._fontSize);
+    _fontWeight = other._fontWeight;
+    _lineHeight = other._lineHeight;
+    _letterSpacing = std::move(other._letterSpacing);
+    _textAlign = other._textAlign;
+    _textDecoration = other._textDecoration;
+    _textWrap = other._textWrap;
+    _cursor = other._cursor;
+    _pointerEvents = other._pointerEvents;
+    _zIndex = other._zIndex;
+    _positionMode = other._positionMode;
+    _top = std::move(other._top);
+    _right = std::move(other._right);
+    _bottom = std::move(other._bottom);
+    _left = std::move(other._left);
+    _visible = other._visible;
+    _rareHandle = other._rareHandle;
+    _isEmpty = other._isEmpty;
+    other._rareHandle = 0;
+    other._isEmpty = true;
+    return *this;
+}
+
+Style::~Style() {
+    if (_rareHandle != 0) {
+        styleRarePool().release(_rareHandle);
+        _rareHandle = 0;
+    }
+}
+
+Style Style::cloneMutated() const {
+    Style next = *this;
+    next._isEmpty = false;
+    return next;
+}
+
+const Style::RareData* Style::rareData() const {
+    return _rareHandle != 0 ? styleRarePool().get(_rareHandle) : nullptr;
+}
+
+Style::RareData& Style::mutableRare() {
+    if (_rareHandle == 0) {
+        _rareHandle = styleRarePool().create(RareData{});
+        return *styleRarePool().getMutableIfUnique(_rareHandle);
+    }
+    if (RareData* unique = styleRarePool().getMutableIfUnique(_rareHandle)) {
+        return *unique;
+    }
+    const RareData* existing = styleRarePool().get(_rareHandle);
+    const uint32_t nextHandle = styleRarePool().create(existing != nullptr ? RareData(*existing) : RareData{});
+    styleRarePool().release(_rareHandle);
+    _rareHandle = nextHandle;
+    return *styleRarePool().getMutableIfUnique(_rareHandle);
 }
 
 Style style() {
@@ -55,44 +465,50 @@ const std::vector<Keyframes::Stop>& Keyframes::stops() const {
 }
 
 Style Style::width(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._width = value;
     return next;
 }
 
 Style Style::height(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._height = value;
     return next;
 }
 
 Style Style::minWidth(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._minWidth = value;
     return next;
 }
 
 Style Style::maxWidth(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._maxWidth = value;
     return next;
 }
 
 Style Style::minHeight(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._minHeight = value;
     return next;
 }
 
 Style Style::maxHeight(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._maxHeight = value;
     return next;
 }
 
 Style Style::aspectRatio(float ratio) const {
-    Style next = *this;
-    next._aspectRatio = ratio;
+    Style next = cloneMutated();
+    next.mutableRare().aspectRatio = ratio;
+    return next;
+}
+
+Style Style::objectFit(ObjectFit fitMode) const {
+    Style next = cloneMutated();
+    next.mutableRare().objectFit = fitMode;
     return next;
 }
 
@@ -109,7 +525,7 @@ Style Style::padding(
     const Length& rightVal,
     const Length& bottomVal,
     const Length& leftVal) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._paddingTop = topVal;
     next._paddingRight = rightVal;
     next._paddingBottom = bottomVal;
@@ -118,14 +534,14 @@ Style Style::padding(
 }
 
 Style Style::paddingInline(const Length& horizontal) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._paddingLeft = horizontal;
     next._paddingRight = horizontal;
     return next;
 }
 
 Style Style::paddingBlock(const Length& vertical) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._paddingTop = vertical;
     next._paddingBottom = vertical;
     return next;
@@ -144,7 +560,7 @@ Style Style::margin(
     const Length& rightVal,
     const Length& bottomVal,
     const Length& leftVal) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._marginTop = topVal;
     next._marginRight = rightVal;
     next._marginBottom = bottomVal;
@@ -153,91 +569,134 @@ Style Style::margin(
 }
 
 Style Style::marginInline(const Length& horizontal) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._marginLeft = horizontal;
     next._marginRight = horizontal;
     return next;
 }
 
 Style Style::marginBlock(const Length& vertical) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._marginTop = vertical;
     next._marginBottom = vertical;
     return next;
 }
 
 Style Style::border(const Length& widthValue, const ColorSpec& borderColorValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._borderWidth = widthValue;
     next._borderColor = borderColorValue;
     return next;
 }
 
 Style Style::borderWidth(const Length& widthValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._borderWidth = widthValue;
     return next;
 }
 
 Style Style::borderColor(const ColorSpec& colorValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._borderColor = colorValue;
     return next;
 }
 
+Style Style::borderStyle(BorderStyle styleValue) const {
+    Style next = cloneMutated();
+    next._borderStyle = styleValue;
+    return next;
+}
+
 Style Style::outline(const Length& widthValue, const ColorSpec& outlineColorValue) const {
-    Style next = *this;
-    next._outlineWidth = widthValue;
-    next._outlineColor = outlineColorValue;
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.outlineWidth = widthValue;
+    r.outlineColor = outlineColorValue;
+    return next;
+}
+
+Style Style::outlineOffset(const Length& offsetValue) const {
+    Style next = cloneMutated();
+    next.mutableRare().outlineOffset = offsetValue;
+    return next;
+}
+
+Style Style::ring(
+    const Length& widthValue,
+    const ColorSpec& ringColorValue,
+    const Length& offsetValue) const {
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.outlineWidth = widthValue;
+    r.outlineColor = ringColorValue;
+    r.outlineOffset = offsetValue;
     return next;
 }
 
 Style Style::background(const BrushSpec& brushValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._background = brushValue;
     return next;
 }
 
 Style Style::color(const ColorSpec& textColorValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._textColor = textColorValue;
     return next;
 }
 
+Style Style::accentColor(const ColorSpec& accentColorValue) const {
+    Style next = cloneMutated();
+    next.mutableRare().accentColor = accentColorValue;
+    return next;
+}
+
+Style Style::caretColor(const ColorSpec& caretColorValue) const {
+    Style next = cloneMutated();
+    next.mutableRare().caretColor = caretColorValue;
+    return next;
+}
+
+Style Style::selectionColor(const ColorSpec& selectionColorValue) const {
+    Style next = cloneMutated();
+    next.mutableRare().selectionColor = selectionColorValue;
+    return next;
+}
+
 Style Style::opacity(float value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._opacity = value;
     return next;
 }
 
 Style Style::flex(FlexDirection direction) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._display = DisplayMode::Flex;
     next._flexDirection = direction;
     return next;
 }
 
 Style Style::gap(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._rowGap = value;
     next._columnGap = value;
     return next;
 }
 
 Style Style::rowGap(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._rowGap = value;
     return next;
 }
 
 Style Style::columnGap(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._columnGap = value;
     return next;
 }
 
 Style Style::justify(JustifyContent value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._justifyContent = value;
     return next;
 }
@@ -253,7 +712,7 @@ Style Style::justify(AlignMode value) const {
 }
 
 Style Style::align(AlignMode value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._alignItems = value;
     return next;
 }
@@ -269,7 +728,7 @@ Style Style::align(JustifyContent value) const {
 }
 
 Style Style::alignSelf(AlignMode value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._alignSelf = value;
     return next;
 }
@@ -284,37 +743,59 @@ Style Style::alignSelf(JustifyContent value) const {
     return alignSelf(mapped);
 }
 
+Style Style::placeItems(AlignMode value) const {
+    return align(value).justify(value);
+}
+
+Style Style::placeContent(JustifyContent value) const {
+    return justify(value).align(value);
+}
+
 Style Style::grow(float value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._flexGrow = value;
     return next;
 }
 
 Style Style::shrink(float value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._flexShrink = value;
     return next;
 }
 
 Style Style::wrap(bool enabled) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._flexWrap = enabled;
     return next;
 }
 
+Style Style::divide(const Length& widthValue, const ColorSpec& dividerColor) const {
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.divideWidth = widthValue;
+    r.divideColor = dividerColor;
+    return next;
+}
+
 Style Style::grid(const GridTemplate& columns) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._display = DisplayMode::Grid;
-    next._gridColumns = columns;
+    next.mutableRare().gridColumns = columns;
     return next;
 }
 
 Style Style::grid(SubgridTag) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._display = DisplayMode::Grid;
-    GridTemplate sub;
-    sub.subgrid = true;
-    next._gridColumns = sub;
+    GridTemplate templ;
+    templ.subgrid = true;
+    next.mutableRare().gridColumns = templ;
+    return next;
+}
+
+Style Style::gridAutoFlowDense(bool enabled) const {
+    Style next = cloneMutated();
+    next.mutableRare().gridAutoFlowDense = enabled;
     return next;
 }
 
@@ -323,16 +804,18 @@ Style Style::gridGap(const Length& value) const {
 }
 
 Style Style::column(int startLine, int endLine) const {
-    Style next = *this;
-    next._columnStart = startLine;
-    next._columnEnd = endLine;
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.columnStart = startLine;
+    r.columnEnd = endLine;
     return next;
 }
 
 Style Style::row(int startLine, int endLine) const {
-    Style next = *this;
-    next._rowStart = startLine;
-    next._rowEnd = endLine;
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.rowStart = startLine;
+    r.rowEnd = endLine;
     return next;
 }
 
@@ -345,11 +828,35 @@ Style Style::radius(
     const Length& topRight,
     const Length& bottomRight,
     const Length& bottomLeft) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._radiusTopLeft = topLeft;
     next._radiusTopRight = topRight;
     next._radiusBottomRight = bottomRight;
     next._radiusBottomLeft = bottomLeft;
+    return next;
+}
+
+Style Style::squircle(bool enabled) const {
+    Style next = cloneMutated();
+    next.mutableRare().squircle = enabled;
+    return next;
+}
+
+Style Style::clipPath(ClipShape shape) const {
+    Style next = cloneMutated();
+    next.mutableRare().clipShape = shape;
+    return next;
+}
+
+Style Style::clipCircle() const {
+    return clipPath(ClipShape::Circle);
+}
+
+Style Style::maskFade(float topPixels, float bottomPixels) const {
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.maskFadeTop = std::max(0.0f, topPixels);
+    r.maskFadeBottom = std::max(0.0f, bottomPixels);
     return next;
 }
 
@@ -359,8 +866,8 @@ Style Style::shadow(
     float blurRadius,
     const ColorSpec& shadowColor,
     float spreadRadius) const {
-    Style next = *this;
-    next._outerShadow = ShadowSpec{offsetX, offsetY, blurRadius, spreadRadius, shadowColor, false};
+    Style next = cloneMutated();
+    next.mutableRare().outerShadow = ShadowSpec{offsetX, offsetY, blurRadius, spreadRadius, shadowColor, false};
     return next;
 }
 
@@ -371,8 +878,19 @@ Style Style::shadow(
     float blurRadius,
     const ColorSpec& shadowColor,
     float spreadRadius) const {
-    Style next = *this;
-    next._insetShadow = ShadowSpec{offsetX, offsetY, blurRadius, spreadRadius, shadowColor, true};
+    Style next = cloneMutated();
+    next.mutableRare().insetShadow = ShadowSpec{offsetX, offsetY, blurRadius, spreadRadius, shadowColor, true};
+    return next;
+}
+
+Style Style::shadowLayer(
+    float offsetX,
+    float offsetY,
+    float blurRadius,
+    const ColorSpec& shadowColor,
+    float spreadRadius) const {
+    Style next = cloneMutated();
+    next.mutableRare().secondaryShadow = ShadowSpec{offsetX, offsetY, blurRadius, spreadRadius, shadowColor, false};
     return next;
 }
 
@@ -381,67 +899,103 @@ Style Style::textShadow(
     float offsetY,
     float blurRadius,
     const ColorSpec& shadowColor) const {
-    Style next = *this;
-    next._textShadow = ShadowSpec{offsetX, offsetY, blurRadius, 0.0f, shadowColor, false};
+    Style next = cloneMutated();
+    next.mutableRare().textShadow = ShadowSpec{offsetX, offsetY, blurRadius, 0.0f, shadowColor, false};
     return next;
 }
 
 Style Style::backdropBlur(float radiusPixels) const {
-    Style next = *this;
-    next._backdropBlur = radiusPixels;
+    Style next = cloneMutated();
+    next.mutableRare().backdropBlur = radiusPixels;
     return next;
 }
 
 Style Style::blur(float radiusPixels) const {
-    Style next = *this;
-    next._blur = radiusPixels;
+    Style next = cloneMutated();
+    next.mutableRare().blur = radiusPixels;
     return next;
 }
 
 Style Style::brightness(float factor) const {
-    Style next = *this;
-    next._brightness = factor;
+    Style next = cloneMutated();
+    next.mutableRare().brightness = factor;
     return next;
 }
 
 Style Style::grayscale(float amount) const {
-    Style next = *this;
-    next._grayscale = amount;
+    Style next = cloneMutated();
+    next.mutableRare().grayscale = amount;
+    return next;
+}
+
+Style Style::saturate(float factor) const {
+    Style next = cloneMutated();
+    next.mutableRare().saturate = factor;
+    return next;
+}
+
+Style Style::contrast(float factor) const {
+    Style next = cloneMutated();
+    next.mutableRare().contrast = factor;
+    return next;
+}
+
+Style Style::hueRotate(float degrees) const {
+    Style next = cloneMutated();
+    next.mutableRare().hueRotateDegrees = degrees;
+    return next;
+}
+
+Style Style::sepia(float amount) const {
+    Style next = cloneMutated();
+    next.mutableRare().sepia = amount;
+    return next;
+}
+
+Style Style::invert(float amount) const {
+    Style next = cloneMutated();
+    next.mutableRare().invert = amount;
+    return next;
+}
+
+Style Style::blendMode(BlendMode mode) const {
+    Style next = cloneMutated();
+    next.mutableRare().blendMode = mode;
     return next;
 }
 
 Style Style::font(std::string_view familyName) const {
-    Style next = *this;
-    next._fontFamily = std::string(familyName);
+    Style next = cloneMutated();
+    next.mutableRare().fontFamily = internStyleString(familyName);
     return next;
 }
 
 Style Style::fontSize(const Length& sizeValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._fontSize = sizeValue;
     return next;
 }
 
 Style Style::fontWeight(int weightValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._fontWeight = weightValue;
     return next;
 }
 
 Style Style::lineHeight(float multiplier) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._lineHeight = multiplier;
     return next;
 }
 
 Style Style::letterSpacing(const Length& spacingValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._letterSpacing = spacingValue;
     return next;
 }
 
 Style Style::textAlign(TextAlign alignment) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._textAlign = alignment;
     return next;
 }
@@ -456,83 +1010,132 @@ Style Style::textAlign(AlignMode alignment) const {
     return textAlign(mapped);
 }
 
+Style Style::textDecoration(TextDecoration decoration) const {
+    Style next = cloneMutated();
+    next._textDecoration = decoration;
+    return next;
+}
+
+Style Style::underlineOffset(float pixels) const {
+    Style next = cloneMutated();
+    next.mutableRare().underlineOffset = pixels;
+    return next;
+}
+
+Style Style::decorationThickness(float pixels) const {
+    Style next = cloneMutated();
+    next.mutableRare().decorationThickness = pixels;
+    return next;
+}
+
+Style Style::textTransform(TextTransform transform) const {
+    Style next = cloneMutated();
+    next.mutableRare().textTransform = transform;
+    return next;
+}
+
+Style Style::tabularNums(bool enabled) const {
+    Style next = cloneMutated();
+    next.mutableRare().tabularNums = enabled;
+    return next;
+}
+
+Style Style::whiteSpace(WhiteSpace mode) const {
+    Style next = cloneMutated();
+    next.mutableRare().whiteSpace = mode;
+    return next;
+}
+
+Style Style::textGradient(const BrushSpec& gradient) const {
+    Style next = cloneMutated();
+    next.mutableRare().textGradient = gradient;
+    return next;
+}
+
 Style Style::ellipsis(bool enabled) const {
-    Style next = *this;
-    next._ellipsis = enabled;
+    Style next = cloneMutated();
+    next.mutableRare().ellipsis = enabled;
     return next;
 }
 
 Style Style::lineClamp(int maxLines) const {
-    Style next = *this;
-    next._lineClamp = maxLines;
+    Style next = cloneMutated();
+    next.mutableRare().lineClamp = maxLines;
     return next;
 }
 
 Style Style::textBalance(bool enabled) const {
-    Style next = *this;
-    next._textBalance = enabled;
+    Style next = cloneMutated();
+    next.mutableRare().textBalance = enabled;
     return next;
 }
 
 Style Style::textWrap(bool enabled) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._textWrap = enabled;
     return next;
 }
 
 Style Style::hover(const Style& stateStyle) const {
-    Style next = *this;
-    next._hoverStyle = std::make_shared<Style>(stateStyle);
+    Style next = cloneMutated();
+    next.mutableRare().hoverStyle = std::make_shared<Style>(stateStyle);
     return next;
 }
 
 Style Style::active(const Style& stateStyle) const {
-    Style next = *this;
-    next._activeStyle = std::make_shared<Style>(stateStyle);
+    Style next = cloneMutated();
+    next.mutableRare().activeStyle = std::make_shared<Style>(stateStyle);
     return next;
 }
 
 Style Style::focus(const Style& stateStyle) const {
-    Style next = *this;
-    next._focusStyle = std::make_shared<Style>(stateStyle);
+    Style next = cloneMutated();
+    next.mutableRare().focusStyle = std::make_shared<Style>(stateStyle);
     return next;
 }
 
 Style Style::focusVisible(const Style& stateStyle) const {
-    Style next = *this;
-    next._focusVisibleStyle = std::make_shared<Style>(stateStyle);
+    Style next = cloneMutated();
+    next.mutableRare().focusVisibleStyle = std::make_shared<Style>(stateStyle);
     return next;
 }
 
 Style Style::disabled(const Style& stateStyle) const {
-    Style next = *this;
-    next._disabledStyle = std::make_shared<Style>(stateStyle);
+    Style next = cloneMutated();
+    next.mutableRare().disabledStyle = std::make_shared<Style>(stateStyle);
     return next;
 }
 
 Style Style::checked(const Style& stateStyle) const {
-    Style next = *this;
-    next._checkedStyle = std::make_shared<Style>(stateStyle);
+    Style next = cloneMutated();
+    next.mutableRare().checkedStyle = std::make_shared<Style>(stateStyle);
+    return next;
+}
+
+Style Style::startingStyle(const Style& initialStyle) const {
+    Style next = cloneMutated();
+    next.mutableRare().startingStyle = std::make_shared<Style>(initialStyle);
     return next;
 }
 
 Style Style::when(const StyleCondition& condition, const Style& matchingStyle) const {
-    Style next = *this;
-    next._conditionalRules.push_back(
+    Style next = cloneMutated();
+    next.mutableRare().conditionalRules.push_back(
         ConditionalRule{condition, std::make_shared<Style>(matchingStyle)});
     return next;
 }
 
 Style Style::child(WidgetType targetWidget, const Style& nestedStyle) const {
-    Style next = *this;
-    next._childRules.push_back(ChildRule{targetWidget, std::make_shared<Style>(nestedStyle)});
+    Style next = cloneMutated();
+    next.mutableRare().childRules.push_back(ChildRule{targetWidget, std::make_shared<Style>(nestedStyle)});
     return next;
 }
 
 Style Style::translate(const Length& dx, const Length& dy) const {
-    Style next = *this;
-    next._translateX = dx;
-    next._translateY = dy;
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.translateX = dx;
+    r.translateY = dy;
     return next;
 }
 
@@ -541,20 +1144,44 @@ Style Style::scale(float uniformFactor) const {
 }
 
 Style Style::scale(float scaleX, float scaleY) const {
-    Style next = *this;
-    next._scale = Vec2(scaleX, scaleY);
+    Style next = cloneMutated();
+    next.mutableRare().scale = Vec2(scaleX, scaleY);
     return next;
 }
 
 Style Style::rotate(float angleDegrees) const {
-    Style next = *this;
-    next._rotateDegrees = angleDegrees;
+    Style next = cloneMutated();
+    next.mutableRare().rotateDegrees = angleDegrees;
+    return next;
+}
+
+Style Style::rotateX(float angleDegrees) const {
+    Style next = cloneMutated();
+    next.mutableRare().rotateXDegrees = angleDegrees;
+    return next;
+}
+
+Style Style::rotateY(float angleDegrees) const {
+    Style next = cloneMutated();
+    next.mutableRare().rotateYDegrees = angleDegrees;
+    return next;
+}
+
+Style Style::skew(float degX, float degY) const {
+    Style next = cloneMutated();
+    next.mutableRare().skewDegrees = Vec2(degX, degY);
+    return next;
+}
+
+Style Style::perspective(float distancePixels) const {
+    Style next = cloneMutated();
+    next.mutableRare().perspective = std::max(0.0f, distancePixels);
     return next;
 }
 
 Style Style::origin(AlignMode transformOrigin) const {
-    Style next = *this;
-    next._transformOrigin = transformOrigin;
+    Style next = cloneMutated();
+    next.mutableRare().transformOrigin = transformOrigin;
     return next;
 }
 
@@ -566,8 +1193,39 @@ Style Style::transition(
     TransitionProperty property,
     float durationSeconds,
     const EasingCurve& curve) const {
-    Style next = *this;
-    next._transitions.push_back(TransitionSpec{property, durationSeconds, curve});
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    const float delay = r.transitionDelaySeconds.value_or(0.0f);
+    r.transitions.push_back(TransitionSpec{property, durationSeconds, curve, delay});
+    return next;
+}
+
+Style Style::transitionDelay(float delaySeconds) const {
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    const float safeDelay = std::max(0.0f, delaySeconds);
+    r.transitionDelaySeconds = safeDelay;
+    for (TransitionSpec& spec : r.transitions) {
+        spec.delaySeconds = safeDelay;
+    }
+    return next;
+}
+
+Style Style::stagger(float delayPerSiblingSeconds) const {
+    Style next = cloneMutated();
+    next.mutableRare().staggerSeconds = std::max(0.0f, delayPerSiblingSeconds);
+    return next;
+}
+
+Style Style::layoutTransition(float durationSeconds, const EasingCurve& curve) const {
+    Style next = cloneMutated();
+    next.mutableRare().layoutTransition = LayoutTransitionSpec{std::max(0.0f, durationSeconds), curve};
+    return next;
+}
+
+Style Style::viewTransition(std::string_view groupName) const {
+    Style next = cloneMutated();
+    next.mutableRare().viewTransitionName = internStyleString(groupName);
     return next;
 }
 
@@ -576,78 +1234,214 @@ Style Style::animation(
     float durationSeconds,
     int iterationCount,
     const EasingCurve& curve) const {
-    Style next = *this;
-    next._animation = AnimationSpec{
+    Style next = cloneMutated();
+    next.mutableRare().animation = AnimationSpec{
         std::make_shared<Keyframes>(keyframesValue),
         durationSeconds,
         iterationCount,
-        curve
+        curve,
+        false,
+        0.0f
+    };
+    return next;
+}
+
+Style Style::scrollDriven(const Keyframes& keyframesValue, float maxScrollRange) const {
+    Style next = cloneMutated();
+    next.mutableRare().animation = AnimationSpec{
+        std::make_shared<Keyframes>(keyframesValue),
+        1.0f,
+        1,
+        EasingCurve(EasingKind::Linear),
+        true,
+        std::max(0.0f, maxScrollRange)
     };
     return next;
 }
 
 Style Style::cursor(CursorKind cursorValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._cursor = cursorValue;
     return next;
 }
 
 Style Style::overflow(OverflowMode overflowValue) const {
-    Style next = *this;
-    next._overflow = overflowValue;
+    Style next = cloneMutated();
+    next.mutableRare().overflow = overflowValue;
     return next;
 }
 
 Style Style::smoothScroll(bool enabled) const {
-    Style next = *this;
-    next._smoothScroll = enabled;
+    Style next = cloneMutated();
+    next.mutableRare().smoothScroll = enabled;
+    return next;
+}
+
+Style Style::scrollSnap(ScrollSnapType snapType) const {
+    Style next = cloneMutated();
+    next.mutableRare().scrollSnap = snapType;
+    return next;
+}
+
+Style Style::scrollSnapAlign(AlignMode alignMode) const {
+    Style next = cloneMutated();
+    next.mutableRare().scrollSnapAlign = alignMode;
+    return next;
+}
+
+Style Style::overscrollContain(bool enabled) const {
+    Style next = cloneMutated();
+    next.mutableRare().overscrollContain = enabled;
+    return next;
+}
+
+Style Style::scrollbarWidth(float pixels) const {
+    Style next = cloneMutated();
+    next.mutableRare().scrollbarWidth = std::max(0.0f, pixels);
+    return next;
+}
+
+Style Style::scrollbarColor(const ColorSpec& thumbColor) const {
+    Style next = cloneMutated();
+    next.mutableRare().scrollbarColor = thumbColor;
+    return next;
+}
+
+Style Style::scrollbarGutterStable(bool enabled) const {
+    Style next = cloneMutated();
+    next.mutableRare().scrollbarGutterStable = enabled;
+    return next;
+}
+
+Style Style::pointerEvents(bool enabled) const {
+    Style next = cloneMutated();
+    next._pointerEvents = enabled;
+    return next;
+}
+
+Style Style::userSelect(bool enabled) const {
+    Style next = cloneMutated();
+    next.mutableRare().userSelect = enabled;
     return next;
 }
 
 Style Style::zIndex(int layerIndex) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._zIndex = layerIndex;
     return next;
 }
 
 Style Style::position(PositionMode mode) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._positionMode = mode;
     return next;
 }
 
+Style Style::sticky() const {
+    return position(PositionMode::Sticky);
+}
+
 Style Style::top(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._top = value;
     return next;
 }
 
 Style Style::right(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._right = value;
     return next;
 }
 
 Style Style::bottom(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._bottom = value;
     return next;
 }
 
 Style Style::left(const Length& value) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._left = value;
     return next;
 }
 
+Style Style::inset(const Length& value) const {
+    Style next = cloneMutated();
+    next._top = value;
+    next._right = value;
+    next._bottom = value;
+    next._left = value;
+    return next;
+}
+
+Style Style::insetInline(const Length& horizontal) const {
+    Style next = cloneMutated();
+    next._left = horizontal;
+    next._right = horizontal;
+    return next;
+}
+
+Style Style::insetBlock(const Length& vertical) const {
+    Style next = cloneMutated();
+    next._top = vertical;
+    next._bottom = vertical;
+    return next;
+}
+
+Style Style::anchorName(std::string_view name) const {
+    Style next = cloneMutated();
+    next.mutableRare().anchorName = internStyleString(name);
+    return next;
+}
+
+Style Style::positionAnchor(std::string_view anchorNameValue) const {
+    Style next = cloneMutated();
+    next.mutableRare().positionAnchor = internStyleString(anchorNameValue);
+    return next;
+}
+
+Style Style::positionArea(AlignMode vertical, AlignMode horizontal) const {
+    Style next = cloneMutated();
+    RareData& r = next.mutableRare();
+    r.positionAreaY = vertical;
+    r.positionAreaX = horizontal;
+    return next;
+}
+
 Style Style::visible(bool isVisibleValue) const {
-    Style next = *this;
+    Style next = cloneMutated();
     next._visible = isVisibleValue;
     return next;
 }
 
+Style Style::windowDragRegion(bool enabled) const {
+    Style next = cloneMutated();
+    next.mutableRare().windowDragRegion = enabled;
+    return next;
+}
+
 Style Style::mergedWith(const Style& overrideStyle) const {
+    if (overrideStyle._isEmpty) {
+        return *this;
+    }
+    if (_isEmpty) {
+        return overrideStyle;
+    }
     Style out = *this;
+    out.applyOverridesFrom(overrideStyle);
+    return out;
+}
+
+void Style::applyOverridesFrom(const Style& overrideStyle) {
+    if (overrideStyle._isEmpty) {
+        return;
+    }
+    if (_isEmpty) {
+        *this = overrideStyle;
+        return;
+    }
+    Style& out = *this;
+    out._isEmpty = false;
 
     mergeLength(out._width, overrideStyle._width);
     mergeLength(out._height, overrideStyle._height);
@@ -655,7 +1449,6 @@ Style Style::mergedWith(const Style& overrideStyle) const {
     mergeLength(out._maxWidth, overrideStyle._maxWidth);
     mergeLength(out._minHeight, overrideStyle._minHeight);
     mergeLength(out._maxHeight, overrideStyle._maxHeight);
-    mergeOptional(out._aspectRatio, overrideStyle._aspectRatio);
 
     mergeLength(out._paddingTop, overrideStyle._paddingTop);
     mergeLength(out._paddingRight, overrideStyle._paddingRight);
@@ -671,10 +1464,7 @@ Style Style::mergedWith(const Style& overrideStyle) const {
     if (overrideStyle._borderColor.isSet()) {
         out._borderColor = overrideStyle._borderColor;
     }
-    mergeLength(out._outlineWidth, overrideStyle._outlineWidth);
-    if (overrideStyle._outlineColor.isSet()) {
-        out._outlineColor = overrideStyle._outlineColor;
-    }
+    mergeOptional(out._borderStyle, overrideStyle._borderStyle);
 
     if (overrideStyle._background.isSet()) {
         out._background = overrideStyle._background;
@@ -695,69 +1485,21 @@ Style Style::mergedWith(const Style& overrideStyle) const {
     mergeOptional(out._flexShrink, overrideStyle._flexShrink);
     mergeOptional(out._flexWrap, overrideStyle._flexWrap);
 
-    mergeOptional(out._gridColumns, overrideStyle._gridColumns);
-    mergeOptional(out._columnStart, overrideStyle._columnStart);
-    mergeOptional(out._columnEnd, overrideStyle._columnEnd);
-    mergeOptional(out._rowStart, overrideStyle._rowStart);
-    mergeOptional(out._rowEnd, overrideStyle._rowEnd);
-
     mergeLength(out._radiusTopLeft, overrideStyle._radiusTopLeft);
     mergeLength(out._radiusTopRight, overrideStyle._radiusTopRight);
     mergeLength(out._radiusBottomRight, overrideStyle._radiusBottomRight);
     mergeLength(out._radiusBottomLeft, overrideStyle._radiusBottomLeft);
-    mergeOptional(out._outerShadow, overrideStyle._outerShadow);
-    mergeOptional(out._insetShadow, overrideStyle._insetShadow);
-    mergeOptional(out._textShadow, overrideStyle._textShadow);
 
-    mergeOptional(out._backdropBlur, overrideStyle._backdropBlur);
-    mergeOptional(out._blur, overrideStyle._blur);
-    mergeOptional(out._brightness, overrideStyle._brightness);
-    mergeOptional(out._grayscale, overrideStyle._grayscale);
-
-    mergeOptional(out._fontFamily, overrideStyle._fontFamily);
     mergeLength(out._fontSize, overrideStyle._fontSize);
     mergeOptional(out._fontWeight, overrideStyle._fontWeight);
     mergeOptional(out._lineHeight, overrideStyle._lineHeight);
     mergeLength(out._letterSpacing, overrideStyle._letterSpacing);
     mergeOptional(out._textAlign, overrideStyle._textAlign);
-    mergeOptional(out._ellipsis, overrideStyle._ellipsis);
-    mergeOptional(out._lineClamp, overrideStyle._lineClamp);
-    mergeOptional(out._textBalance, overrideStyle._textBalance);
+    mergeOptional(out._textDecoration, overrideStyle._textDecoration);
     mergeOptional(out._textWrap, overrideStyle._textWrap);
 
-    mergeSharedStyle(out._hoverStyle, overrideStyle._hoverStyle);
-    mergeSharedStyle(out._activeStyle, overrideStyle._activeStyle);
-    mergeSharedStyle(out._focusStyle, overrideStyle._focusStyle);
-    mergeSharedStyle(out._focusVisibleStyle, overrideStyle._focusVisibleStyle);
-    mergeSharedStyle(out._disabledStyle, overrideStyle._disabledStyle);
-    mergeSharedStyle(out._checkedStyle, overrideStyle._checkedStyle);
-
-    out._conditionalRules.insert(
-        out._conditionalRules.end(),
-        overrideStyle._conditionalRules.begin(),
-        overrideStyle._conditionalRules.end());
-    out._childRules.insert(
-        out._childRules.end(),
-        overrideStyle._childRules.begin(),
-        overrideStyle._childRules.end());
-
-    mergeLength(out._translateX, overrideStyle._translateX);
-    mergeLength(out._translateY, overrideStyle._translateY);
-    mergeOptional(out._scale, overrideStyle._scale);
-    mergeOptional(out._rotateDegrees, overrideStyle._rotateDegrees);
-    mergeOptional(out._transformOrigin, overrideStyle._transformOrigin);
-
-    if (!overrideStyle._transitions.empty()) {
-        out._transitions.insert(
-            out._transitions.end(),
-            overrideStyle._transitions.begin(),
-            overrideStyle._transitions.end());
-    }
-    mergeOptional(out._animation, overrideStyle._animation);
-
     mergeOptional(out._cursor, overrideStyle._cursor);
-    mergeOptional(out._overflow, overrideStyle._overflow);
-    mergeOptional(out._smoothScroll, overrideStyle._smoothScroll);
+    mergeOptional(out._pointerEvents, overrideStyle._pointerEvents);
     mergeOptional(out._zIndex, overrideStyle._zIndex);
     mergeOptional(out._positionMode, overrideStyle._positionMode);
     mergeLength(out._top, overrideStyle._top);
@@ -766,25 +1508,55 @@ Style Style::mergedWith(const Style& overrideStyle) const {
     mergeLength(out._left, overrideStyle._left);
     mergeOptional(out._visible, overrideStyle._visible);
 
-    return out;
+    if (const RareData* ovRare = overrideStyle.rareData()) {
+        if (out._rareHandle == 0) {
+            styleRarePool().retain(overrideStyle._rareHandle);
+            out._rareHandle = overrideStyle._rareHandle;
+        } else {
+            mergeRareData(out.mutableRare(), *ovRare);
+        }
+    }
 }
 
 Style Style::childStyleFor(WidgetType targetWidget) const {
     Style accumulated;
-    for (const ChildRule& rule : _childRules) {
+    const RareData* r = rareData();
+    if (r == nullptr) {
+        return accumulated;
+    }
+    for (const ChildRule& rule : r->childRules) {
         if (rule.childStyle != nullptr &&
             (rule.widgetType == WidgetType::Any || rule.widgetType == targetWidget)) {
-            accumulated = accumulated.mergedWith(*rule.childStyle);
+            accumulated.applyOverridesFrom(*rule.childStyle);
         }
     }
     return accumulated;
 }
 
 bool Style::hasChildRules() const {
-    return !_childRules.empty();
+    const RareData* r = rareData();
+    return r != nullptr && !r->childRules.empty();
+}
+
+bool Style::hasConditionalRules() const {
+    const RareData* r = rareData();
+    return r != nullptr && !r->conditionalRules.empty();
+}
+
+bool Style::hasHoverRules() const {
+    const RareData* r = rareData();
+    return r != nullptr && (r->hoverStyle != nullptr || !r->conditionalRules.empty());
+}
+
+bool Style::isEmpty() const {
+    return _isEmpty;
 }
 
 const std::vector<Style::TransitionSpec>& Style::transitions() const {
-    return _transitions;
+    if (const RareData* r = rareData()) {
+        return r->transitions;
+    }
+    static const std::vector<TransitionSpec> empty;
+    return empty;
 }
 }

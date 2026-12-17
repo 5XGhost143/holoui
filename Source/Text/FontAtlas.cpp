@@ -43,15 +43,8 @@ std::string normalizeFamilyKey(std::string_view name) {
     return key;
 }
 
-void initializeTransparentWhite(std::vector<uint8_t>& pixels, size_t pixelCount) {
-    pixels.resize(pixelCount * 4);
-    for (size_t i = 0; i < pixelCount; i++) {
-        const size_t base = i * 4;
-        pixels[base + 0] = 255u;
-        pixels[base + 1] = 255u;
-        pixels[base + 2] = 255u;
-        pixels[base + 3] = 0u;
-    }
+void initializeTransparentZero(std::vector<uint8_t>& pixels, size_t pixelCount) {
+    pixels.assign(pixelCount, 0u);
 }
 
 uint16_t quantizeQuarterPixels(float fontSize) {
@@ -119,7 +112,7 @@ size_t FontAtlas::GlyphCacheKeyHasher::operator()(const GlyphCacheKey& key) cons
 }
 
 FontAtlas::FontAtlas() {
-    initializeTransparentWhite(_pixels, static_cast<size_t>(_width) * static_cast<size_t>(_height));
+    initializeTransparentZero(_pixels, static_cast<size_t>(_width) * static_cast<size_t>(_height));
     addFontFromMemory("fallback", EmbeddedFont::defaultTrueTypeBytes());
     _defaultFontSlot = 0;
 
@@ -277,11 +270,7 @@ const AtlasGlyph& FontAtlas::queryGlyphForSlot(
                 const size_t dstRow = static_cast<size_t>(dstY + row) * atlasRowStride;
                 for (int col = 0; col < raster.width; col++) {
                     const uint8_t alpha = raster.coverage[srcRow + static_cast<size_t>(col)];
-                    const size_t pixelOffset = (dstRow + static_cast<size_t>(dstX + col)) * 4;
-                    _pixels[pixelOffset + 0] = 255u;
-                    _pixels[pixelOffset + 1] = 255u;
-                    _pixels[pixelOffset + 2] = 255u;
-                    _pixels[pixelOffset + 3] = alpha;
+                    _pixels[dstRow + static_cast<size_t>(dstX + col)] = alpha;
                 }
             }
 
@@ -338,7 +327,7 @@ int FontAtlas::atlasHeight() const {
     return _height;
 }
 
-std::span<const uint8_t> FontAtlas::pixelsRgba8() const {
+std::span<const uint8_t> FontAtlas::pixelsR8() const {
     return _pixels;
 }
 
@@ -393,9 +382,9 @@ bool FontAtlas::growAtlas(int newWidth, int newHeight) {
     }
 
     std::vector<uint8_t> resized;
-    initializeTransparentWhite(resized, static_cast<size_t>(newWidth) * static_cast<size_t>(newHeight));
-    const size_t oldRowBytes = static_cast<size_t>(_width) * 4;
-    const size_t newRowBytes = static_cast<size_t>(newWidth) * 4;
+    initializeTransparentZero(resized, static_cast<size_t>(newWidth) * static_cast<size_t>(newHeight));
+    const size_t oldRowBytes = static_cast<size_t>(_width);
+    const size_t newRowBytes = static_cast<size_t>(newWidth);
     for (int y = 0; y < _height; y++) {
         const size_t srcOffset = static_cast<size_t>(y) * oldRowBytes;
         const size_t dstOffset = static_cast<size_t>(y) * newRowBytes;

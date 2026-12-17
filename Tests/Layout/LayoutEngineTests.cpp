@@ -247,3 +247,93 @@ HOLO_TEST(Compute_WhenFlexGrowSiblingHitsMaxWidth_RedistributesRemainingSpaceToU
     HOLO_EXPECT_NEAR(tree.node(flexible).borderBox.x, 80.0f, 0.01f);
     HOLO_EXPECT_NEAR(tree.node(flexible).borderBox.width, 220.0f, 0.01f);
 }
+
+HOLO_TEST(Compute_WhenStickyAndAnchorPositioningConfigured_ClampsStickyAndPositionsPopover) {
+    holo::Context ui;
+
+    auto runFrame = [&](float scrollDelta) {
+        if (scrollDelta != 0.0f) {
+            ui.addScroll(0.0f, scrollDelta);
+        }
+        ui.beginFrame(600.0f, 400.0f, 50.0f, 50.0f, false);
+        auto& tree = ui.layout();
+        const holo::NodeId scrollBox = tree.addNode(
+            holo::kInvalidNode,
+            holo::ScrollArea,
+            holo::style().width(300).height(150).overflow(holo::Scroll),
+            888u);
+        tree.addNode(
+            scrollBox,
+            holo::Box,
+            holo::style().sticky().top(10).width(280).height(30));
+        tree.addNode(scrollBox, holo::Box, holo::style().width(280).height(300));
+        ui.endFrame();
+    };
+
+    runFrame(0.0f);
+    runFrame(-3.0f);
+
+    const holo::LayoutNode& stickyHeader = ui.layout().node(1);
+    HOLO_EXPECT_NEAR(stickyHeader.borderBox.y, 10.0f, 0.01f);
+
+    ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false);
+    auto& tree = ui.layout();
+    const holo::NodeId trigger = tree.addNode(
+        holo::kInvalidNode,
+        holo::Box,
+        holo::style().position(holo::Absolute).left(100).top(80).width(80).height(30).anchorName("btn"));
+    const holo::NodeId popover = tree.addNode(
+        holo::kInvalidNode,
+        holo::Box,
+        holo::style()
+            .width(120)
+            .height(50)
+            .positionAnchor("btn")
+            .positionArea(holo::AlignMode::End, holo::AlignMode::End));
+    ui.endFrame();
+
+    HOLO_EXPECT_NEAR(tree.node(popover).borderBox.x, tree.node(trigger).borderBox.right(), 0.01f);
+    HOLO_EXPECT_NEAR(tree.node(popover).borderBox.y, tree.node(trigger).borderBox.bottom(), 0.01f);
+}
+
+HOLO_TEST(Compute_WhenAutoFitAndDenseGridConfigured_FillsTracksAndPacksDenseItems) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    auto& tree = ui.layout();
+    const holo::NodeId grid = tree.addNode(
+        holo::kInvalidNode,
+        holo::Box,
+        holo::style()
+            .width(400)
+            .grid(holo::repeat(holo::AutoFit, holo::minmax(holo::px(180), holo::fr(1))))
+            .gridAutoFlowDense()
+            .gridGap(10));
+    const holo::NodeId first = tree.addNode(grid, holo::Box, holo::style().height(40));
+    const holo::NodeId wide = tree.addNode(grid, holo::Box, holo::style().column(1, 3).height(40));
+    const holo::NodeId packed = tree.addNode(grid, holo::Box, holo::style().height(40));
+    ui.endFrame();
+
+    HOLO_EXPECT_NEAR(tree.node(first).borderBox.x, 0.0f, 0.01f);
+    HOLO_EXPECT_NEAR(tree.node(wide).borderBox.y, 50.0f, 0.01f);
+    HOLO_EXPECT_NEAR(tree.node(packed).borderBox.x, tree.node(first).borderBox.right() + 10.0f, 0.01f);
+    HOLO_EXPECT_NEAR(tree.node(packed).borderBox.y, 0.0f, 0.01f);
+}
+
+HOLO_TEST(Compute_WhenChildUsesContainerWidthUnits_ReResolvesWithFinalContainerSize) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    auto& tree = ui.layout();
+    const holo::NodeId card = tree.addNode(
+        holo::kInvalidNode,
+        holo::Box,
+        holo::style().width(300).height(100));
+    const holo::NodeId meter = tree.addNode(
+        card,
+        holo::Box,
+        holo::style().width(holo::Length::cqw(50.0f)).height(20));
+    ui.endFrame();
+
+    HOLO_EXPECT_NEAR(tree.node(meter).borderBox.width, 150.0f, 0.01f);
+}

@@ -6,6 +6,8 @@ struct EffectConstantsData {
     float4 colorAdjust;
     float4 maskBox;
     float4 maskRadii;
+    float4 filterAdjust;
+    float4 effectExtra;
 };
 [[vk::push_constant]] EffectConstantsData uEffectConstants;
 #define uViewportAndPad uEffectConstants.viewportAndPad
@@ -13,6 +15,8 @@ struct EffectConstantsData {
 #define uColorAdjust uEffectConstants.colorAdjust
 #define uMaskBox uEffectConstants.maskBox
 #define uMaskRadii uEffectConstants.maskRadii
+#define uFilterAdjust uEffectConstants.filterAdjust
+#define uEffectExtra uEffectConstants.effectExtra
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
 #elif defined(HOLO_TARGET_OPENGL)
@@ -23,6 +27,8 @@ cbuffer EffectRootConstants : register(b0) {
     float4 uColorAdjust;
     float4 uMaskBox;
     float4 uMaskRadii;
+    float4 uFilterAdjust;
+    float4 uEffectExtra;
 };
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
@@ -34,6 +40,8 @@ cbuffer EffectRootConstants : register(b0) {
     float4 uColorAdjust;
     float4 uMaskBox;
     float4 uMaskRadii;
+    float4 uFilterAdjust;
+    float4 uEffectExtra;
 };
 Texture2D uTexture : register(t0);
 SamplerState uSampler : register(s0);
@@ -70,7 +78,14 @@ float selectCornerRadius(float2 localPoint, float4 radii) {
     return localPoint.y < 0.0 ? radii.y : radii.z;
 }
 
-float roundedBoxSdf(float2 localPoint, float2 halfSize, float4 radii) {
+float roundedBoxSdf(float2 localPoint, float2 halfSize, float4 radii, float clipShapeMode) {
+    if (clipShapeMode > 0.5 && clipShapeMode < 1.5) {
+        return length(localPoint) - min(halfSize.x, halfSize.y);
+    }
+    if (clipShapeMode >= 1.5 && clipShapeMode < 2.5) {
+        float2 safeH = max(halfSize, float2(0.0001, 0.0001));
+        return (length(localPoint / safeH) - 1.0) * min(safeH.x, safeH.y);
+    }
     float radius = min(selectCornerRadius(localPoint, radii), min(halfSize.x, halfSize.y));
     float2 q = abs(localPoint) - halfSize + radius;
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
@@ -100,6 +115,25 @@ float4 sampleGaussian1D(float2 uv, float2 texelStep, float blurRadius) {
     return accum / weightSum;
 }
 
+float3 applyHueRotate(float3 color, float radiansAngle) {
+    float c = cos(radiansAngle);
+    float s = sin(radiansAngle);
+    float3 weights = float3(0.213, 0.715, 0.072);
+    float3 row0 = float3(
+        weights.x + c * (1.0 - weights.x) - s * weights.x,
+        weights.y - c * weights.y - s * weights.y,
+        weights.z - c * weights.z + s * (1.0 - weights.z));
+    float3 row1 = float3(
+        weights.x - c * weights.x + s * 0.143,
+        weights.y + c * (1.0 - weights.y) + s * 0.140,
+        weights.z - c * weights.z - s * 0.283);
+    float3 row2 = float3(
+        weights.x - c * weights.x - s * (1.0 - weights.x),
+        weights.y - c * weights.y + s * weights.y,
+        weights.z + c * (1.0 - weights.z) + s * weights.z);
+    return float3(dot(color, row0), dot(color, row1), dot(color, row2));
+}
+
 float4 psMain(PsInput input) : SV_TARGET {
     int mode = int(uEffectModeAndStep.x + 0.5);
     if (mode == 0) {
@@ -112,18 +146,61 @@ float4 psMain(PsInput input) : SV_TARGET {
     float opacity = uColorAdjust.z;
     float applyMask = uColorAdjust.w;
 
-    float3 rgb = samplePremul.rgb * brightness;
+    float saturateFactor = uFilterAdjust.x;
+    float contrastFactor = uFilterAdjust.y;
+    float hueRadians = uFilterAdjust.z;
+    float sepiaAmount = uFilterAdjust.w;
+
+    float invertAmount = uEffectExtra.x;
+    float maskFadeTop = uEffectExtra.y;
+    float maskFadeBottom = uEffectExtra.z;
+    float clipShapeMode = uEffectExtra.w;
+
+    float alphaSafe = max(samplePremul.a, 0.0001);
+    float3 rgb = (samplePremul.rgb / alphaSafe) * brightness;
+
+    if (abs(contrastFactor - 1.0) > 0.001) {
+        rgb = (rgb - 0.5) * contrastFactor + 0.5;
+    }
+    if (abs(saturateFactor - 1.0) > 0.001) {
+        float lumaSat = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        rgb = lerp(float3(lumaSat, lumaSat, lumaSat), rgb, saturateFactor);
+    }
+    if (abs(hueRadians) > 0.001) {
+        rgb = applyHueRotate(rgb, hueRadians);
+    }
+    if (sepiaAmount > 0.001) {
+        float3 sepiaRgb = float3(
+            dot(rgb, float3(0.393, 0.769, 0.189)),
+            dot(rgb, float3(0.349, 0.686, 0.168)),
+            dot(rgb, float3(0.272, 0.534, 0.131)));
+        rgb = lerp(rgb, sepiaRgb, sepiaAmount);
+    }
     if (grayscale > 0.0) {
         float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
         rgb = lerp(rgb, float3(luma, luma, luma), grayscale);
     }
+    if (invertAmount > 0.001) {
+        rgb = lerp(rgb, 1.0 - saturate(rgb), invertAmount);
+    }
+
+    rgb = saturate(rgb) * samplePremul.a;
 
     float coverage = 1.0;
-    if (applyMask > 0.5) {
+    if (applyMask > 0.5 || clipShapeMode > 0.5) {
         float2 localPoint = input.screenPos - uMaskBox.xy;
-        float dist = roundedBoxSdf(localPoint, uMaskBox.zw, uMaskRadii);
+        float dist = roundedBoxSdf(localPoint, uMaskBox.zw, uMaskRadii, clipShapeMode);
         float aa = max(fwidth(dist), 0.65);
         coverage = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, dist);
+    }
+
+    if (maskFadeTop > 0.5) {
+        float topY = uMaskBox.y - uMaskBox.w;
+        coverage *= saturate((input.screenPos.y - topY) / maskFadeTop);
+    }
+    if (maskFadeBottom > 0.5) {
+        float bottomY = uMaskBox.y + uMaskBox.w;
+        coverage *= saturate((bottomY - input.screenPos.y) / maskFadeBottom);
     }
 
     float weight = opacity * coverage;

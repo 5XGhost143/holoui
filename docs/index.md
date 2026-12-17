@@ -6,10 +6,10 @@ HoloUI is a zero-configuration, dependency-free C++20 user interface library des
 
 CMake automatically detects the target operating system and compiles only the graphics backends supported on that platform:
 
-| Platform | OpenGL 3.3+ | Vulkan 1.1+ | Direct3D 11 | Direct3D 12 |
-| --- | --- | --- | --- | --- |
-| **Linux** | `holo::OpenGLBackend` (`HOLO_HAS_OPENGL`) | `holo::VulkanBackend` (`HOLO_HAS_VULKAN`) | Not compiled | Not compiled |
-| **Windows** | `holo::OpenGLBackend` (`HOLO_HAS_OPENGL`) | `holo::VulkanBackend` (`HOLO_HAS_VULKAN`) | `holo::D3D11Backend` (`HOLO_HAS_D3D11`) | `holo::D3D12Backend` (`HOLO_HAS_D3D12`) |
+| Platform | Vulkan 1.1+ | Direct3D 11 |
+| --- | --- | --- |
+| **Linux** | `holo::VulkanBackend` (`HOLO_HAS_VULKAN`) | Not compiled |
+| **Windows** | `holo::VulkanBackend` (`HOLO_HAS_VULKAN`) | `holo::D3D11Backend` (`HOLO_HAS_D3D11`) |
 
 No CMake options, preprocessor flags, external third-party packages, or configuration files are required.
 
@@ -32,22 +32,18 @@ target_link_libraries(MyApplication PRIVATE holo::HoloUI)
 When included as a subdirectory (`PROJECT_IS_TOP_LEVEL` is `FALSE`), HoloUI builds **only** the `HoloUI` static library target and skips all internal tests and examples. When built as the top-level project, CMake also builds:
 
 - `HoloTests`: Unit and GPU pixel verification suite (`Scripts/test.ps1` / `Scripts/test.sh`).
-- `HoloShowcase`: Full feature showcase (`examples/Showcase.cpp`), supporting `--backend=opengl`, `--backend=vulkan`, `--backend=d3d11`, and `--backend=d3d12`.
-- `HoloExampleOpenGL`: Standalone minimal OpenGL example (`examples/OpenGLMinimal.cpp`).
+- `HoloShowcase`: Full feature showcase (`examples/Showcase.cpp`), supporting `--backend=vulkan` and `--backend=d3d11`.
+- `HoloExamplePureCore`: Graphics-API-free Pure-Core integration example (`examples/PureCoreMinimal.cpp`).
 - `HoloExampleVulkan`: Standalone minimal Vulkan example (`examples/VulkanMinimal.cpp`).
 - `HoloExampleD3D11`: Standalone minimal Direct3D 11 example (`examples/D3D11Minimal.cpp`, Windows only).
-- `HoloExampleD3D12`: Standalone minimal Direct3D 12 example (`examples/D3D12Minimal.cpp`, Windows only).
 
 ### Build Requirements
 
 - **Compiler**: Clang with C++20 support (`cxx_std_20`, `CXX_EXTENSIONS OFF`).
 - **CMake**: Version 3.21 or newer.
-- **Graphics SDKs**:
-  - **OpenGL**: System OpenGL library discovered via `find_package(OpenGL REQUIRED)`.
+- **Graphics SDKs** (only when `HOLO_BUILD_ADAPTERS=ON`, optional for Pure-Core `HoloUI`):
   - **Shader Toolchain (Single-Source HLSL)**: All GPU shaders live in `Source/Shader/UI.hlsl` and `Source/Shader/Effect.hlsl` and are compiled at build time:
     - **Vulkan**: `dxc -spirv` (LunarG Vulkan SDK) into embedded SPIR-V bytecode (`HOLO_HAS_VULKAN`).
-    - **OpenGL**: `dxc -spirv` + `spirv-cross` (LunarG Vulkan SDK) into embedded GLSL 330 Core (`HOLO_HAS_OPENGL`).
-    - **Direct3D 12 (Windows)**: `dxc` (Windows 10/11 SDK) into embedded Shader Model 6.0 DXIL bytecode (`HOLO_HAS_D3D12`).
     - **Direct3D 11 (Windows)**: `fxc` (Windows 10/11 SDK) into embedded Shader Model 5.0 DXBC bytecode (`HOLO_HAS_D3D11`).
 
 ---
@@ -62,7 +58,7 @@ When included as a subdirectory (`PROJECT_IS_TOP_LEVEL` is `FALSE`), HoloUI buil
 | [Layout Engine](layout-engine.md) | `LayoutEngine`, `LayoutNode`, border-box model, Flexbox, CSS Grid (`fr`, `minmax`, `repeat`, `AutoFill`), `Absolute` positioning, scrolling |
 | [Motion & Effects](motion-and-effects.md) | `EasingCurve`, cubic-bezier, spring physics, property transitions, `Keyframes`, `backdropBlur`, `blur`, `opacity`, CSS filters |
 | [Drawing & Typography](drawing-and-typography.md) | `Color`, `Brush`, `Shadow`, `DrawList`, `TrueTypeFont`, `FontAtlas`, `TextLayout`, `Utf8`, `Vec2`, `Rect`, `CornerRadii`, `Transform2D` |
-| [Graphics Backends](backends.md) | `OpenGLBackend`, `VulkanBackend`, `D3D11Backend`, `D3D12Backend`, texture management, backdrop blur integration |
+| [Graphics Backends](backends.md) | Pure-Core `HoloUI`, `VulkanBackend`, `D3D11Backend`, texture management, backdrop blur integration |
 
 ---
 
@@ -87,10 +83,9 @@ Alternatively, include individual feature headers selectively from `Source/`:
 | `Text/` | `Utf8.h`, `TrueTypeFont.h`, `FontAtlas.h`, `TextStyle.h`, `TextLayout.h` | Built-in TrueType parser/rasterizer, dynamic shelf-packed glyph atlas, wrapping, ellipsis, line-clamp |
 | `Geometry/` | `Vec2.h`, `Rect.h`, `CornerRadii.h`, `Transform2D.h` | 2D math primitives, per-corner radii clamping, affine 2D matrices |
 | `Input/` | `Key.h`, `InputState.h` | Mouse buttons, keyboard keys, modifiers, scroll wheel deltas, UTF-8 text input |
-| `OpenGL/` | `OpenGLBackend.h` | OpenGL 3.3 Core rendering backend (Linux & Windows) |
-| `Vulkan/` | `VulkanBackend.h` | Vulkan 1.1 rendering backend (Linux & Windows) |
-| `D3D11/` | `D3D11Backend.h` | Direct3D 11 rendering backend (Windows) |
-| `D3D12/` | `D3D12Backend.h` | Direct3D 12 rendering backend (Windows) |
+| `Shader/` | `UI.hlsl`, `Effect.hlsl`, `ShaderSources.h` | Single-source HLSL templates embedded in C++ |
+| `Adapters/Vulkan/` | `VulkanBackend.h` | Optional Vulkan 1.1+ / 1.3 adapter (Linux & Windows) |
+| `Adapters/D3D11/` | `D3D11Backend.h` | Optional Direct3D 11 adapter (Windows) |
 
 ---
 
@@ -160,4 +155,4 @@ void renderUI(
 - [**Layout Engine (`docs/layout-engine.md`)**](layout-engine.md) — Border-box model, Flexbox, CSS Grid (`fr`, `minmax`, `repeat`, `AutoFill`, `Subgrid`, line spans), `Absolute` positioning, `Scroll` areas, container queries (`widthBelow`, etc.), `LayoutEngine`, and `LayoutNode`.
 - [**Motion, Transforms & Visual Effects (`docs/motion-and-effects.md`)**](motion-and-effects.md) — 2D transforms (`translate`, `scale`, `rotate`, `origin`), transitions, `@keyframes` animations, cubic-bezier and physics `spring()` easing, `backdropBlur`, `blur`, `brightness`, `grayscale`, and opacity isolation groups.
 - [**Drawing, Geometry & Typography (`docs/drawing-and-typography.md`)**](drawing-and-typography.md) — `Vec2`, `Rect`, `CornerRadii`, `Transform2D`, `DrawVertex`, `DrawCommand`, `DrawList`, `TrueTypeFont`, `FontAtlas`, `TextStyle`, and `TextLayout`.
-- [**Graphics Backends (`docs/backends.md`)**](backends.md) — Complete integration guides and class references for `OpenGLBackend`, `VulkanBackend`, `D3D11Backend`, and `D3D12Backend`, including custom textures, native GPU handles, and scene backdrop blur wiring.
+- [**Graphics Backends (`docs/backends.md`)**](backends.md) — Complete integration guides and class references for Pure-Core (`HoloUI`), `VulkanBackend`, and `D3D11Backend`, including custom textures, native GPU handles, and scene backdrop blur wiring.

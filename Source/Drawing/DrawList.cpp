@@ -5,12 +5,34 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace holo {
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kAntialiasMargin = 2.0f;
 constexpr float kShadowBlurExtentMultiplier = 1.75f;
+constexpr uint64_t kHashOffset = 14695981039346656037ULL;
+constexpr uint64_t kHashPrime = 1099511628211ULL;
+
+uint64_t hashBytes(uint64_t seed, const void* data, size_t byteCount) {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    uint64_t h = seed;
+    size_t i = 0;
+    while (i + sizeof(uint64_t) <= byteCount) {
+        uint64_t word = 0;
+        std::memcpy(&word, bytes + i, sizeof(word));
+        h ^= word;
+        h *= kHashPrime;
+        i += sizeof(uint64_t);
+    }
+    while (i < byteCount) {
+        h ^= bytes[i];
+        h *= kHashPrime;
+        i += 1;
+    }
+    return h;
+}
 
 CornerRadii adjustRadiiByDelta(const CornerRadii& radii, float delta) {
     if (radii.isZero() && delta <= 0.0f) {
@@ -38,7 +60,36 @@ PrimitiveMode brushToPrimitiveMode(BrushKind kind) {
     if (kind == BrushKind::RadialGradient) {
         return PrimitiveMode::RoundedRadialGradient;
     }
+    if (kind == BrushKind::ConicGradient) {
+        return PrimitiveMode::RoundedConicGradient;
+    }
     return PrimitiveMode::RoundedSolid;
+}
+
+Color evaluateTextGradientColor(const Brush& gradient, float factor) {
+    const float t = std::clamp(factor, 0.0f, 1.0f);
+    if (!gradient.hasMidStop) {
+        return Color(
+            gradient.startColor.r + (gradient.endColor.r - gradient.startColor.r) * t,
+            gradient.startColor.g + (gradient.endColor.g - gradient.startColor.g) * t,
+            gradient.startColor.b + (gradient.endColor.b - gradient.startColor.b) * t,
+            gradient.startColor.a + (gradient.endColor.a - gradient.startColor.a) * t);
+    }
+    const float mid = std::clamp(gradient.midStop, 0.01f, 0.99f);
+    if (t <= mid) {
+        const float local = t / mid;
+        return Color(
+            gradient.startColor.r + (gradient.midColor.r - gradient.startColor.r) * local,
+            gradient.startColor.g + (gradient.midColor.g - gradient.startColor.g) * local,
+            gradient.startColor.b + (gradient.midColor.b - gradient.startColor.b) * local,
+            gradient.startColor.a + (gradient.midColor.a - gradient.startColor.a) * local);
+    }
+    const float local = (t - mid) / (1.0f - mid);
+    return Color(
+        gradient.midColor.r + (gradient.endColor.r - gradient.midColor.r) * local,
+        gradient.midColor.g + (gradient.endColor.g - gradient.midColor.g) * local,
+        gradient.midColor.b + (gradient.endColor.b - gradient.midColor.b) * local,
+        gradient.midColor.a + (gradient.endColor.a - gradient.midColor.a) * local);
 }
 }
 
@@ -176,7 +227,7 @@ void DrawList::addShadow(const Rect& rect, const Shadow& shadow, const CornerRad
             spreadBox.y + spreadBox.height * 0.5f);
 
         DrawVertex prototype;
-        prototype.primaryColor = shadow.color;
+        prototype.primaryColor = shadow.color.toRgba8();
         prototype.rectHalfSize = Vec2(spreadBox.width * 0.5f, spreadBox.height * 0.5f);
         prototype.cornerRadii = adjustedRadii;
         prototype.shadowSoftness = blur;
@@ -191,8 +242,10 @@ void DrawList::addShadow(const Rect& rect, const Shadow& shadow, const CornerRad
     const Vec2 center(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f);
 
     DrawVertex prototype;
-    prototype.primaryColor = shadow.color;
-    prototype.secondaryColor = Color(shadow.offset.x, shadow.offset.y, shadow.spread, 0.0f);
+    prototype.primaryColor = shadow.color.toRgba8();
+    prototype.borderWidth = shadow.offset.x;
+    prototype.gradientAngleRadians = shadow.offset.y;
+    prototype.repeatPeriod = shadow.spread;
     prototype.rectHalfSize = Vec2(rect.width * 0.5f, rect.height * 0.5f);
     prototype.cornerRadii = clampedOuterRadii;
     prototype.shadowSoftness = blur;
@@ -207,6 +260,13 @@ void DrawList::addStyledBox(const Rect& rect, const ShapeStyle& style) {
     }
 
     const float opacity = std::clamp(style.opacity, 0.0f, 1.0f);
+
+    if (style.secondaryShadow.isVisible()) {
+        Shadow secondary = style.secondaryShadow;
+        secondary.inset = false;
+        secondary.color = secondary.color.withOpacity(opacity);
+        addShadow(rect, secondary, style.radii);
+    }
 
     if (style.outerShadow.isVisible()) {
         Shadow outer = style.outerShadow;
@@ -228,22 +288,52 @@ void DrawList::addStyledBox(const Rect& rect, const ShapeStyle& style) {
 
         DrawVertex prototype;
         if (hasFill) {
-            prototype.primaryColor = fill.startColor;
-            prototype.secondaryColor = fill.endColor;
+            prototype.primaryColor = fill.startColor.toRgba8();
+            prototype.secondaryColor = fill.endColor.toRgba8();
             prototype.mode = static_cast<float>(brushToPrimitiveMode(fill.kind));
             prototype.gradientAngleRadians = fill.angleDegrees * (kPi / 180.0f);
+            prototype.repeatPeriod = fill.repeating ? fill.repeatPeriod : 1.0f;
         } else {
-            prototype.primaryColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
-            prototype.secondaryColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
+            prototype.primaryColor = 0u;
+            prototype.secondaryColor = 0u;
             prototype.mode = static_cast<float>(PrimitiveMode::RoundedSolid);
+            prototype.repeatPeriod = 1.0f;
         }
 
-        prototype.borderColor = hasBorder ? border : Color(0.0f, 0.0f, 0.0f, 0.0f);
+        prototype.borderColor = hasBorder ? border.toRgba8() : 0u;
         prototype.borderWidth = hasBorder ? borderWidth : 0.0f;
         prototype.rectHalfSize = Vec2(rect.width * 0.5f, rect.height * 0.5f);
         prototype.cornerRadii = clampedRadii;
+        prototype.borderStyle = static_cast<float>(style.borderStyle);
+        prototype.squircleFactor = style.squircle ? 1.0f : 0.0f;
+        prototype.clipShape = static_cast<float>(style.clipShape);
 
         emitQuad(quadBounds, center, Vec2(0.0f, 0.0f), Vec2(1.0f, 1.0f), prototype, kNoTexture);
+    }
+
+    if (style.outlineWidth > 0.0f && style.outlineColor.a > 0.0f) {
+        const float ringExpand = style.outlineOffset + style.outlineWidth;
+        const Rect ringRect = expandRect(rect, ringExpand);
+        const Color ringColor = style.outlineColor.withOpacity(opacity);
+        if (!ringRect.isEmpty() && ringColor.a > 0.0f) {
+            const CornerRadii ringRadii = adjustRadiiByDelta(style.radii, ringExpand)
+                .clamped(ringRect.width, ringRect.height);
+            const Rect quadBounds = expandRect(ringRect, kAntialiasMargin);
+            const Vec2 center(
+                ringRect.x + ringRect.width * 0.5f,
+                ringRect.y + ringRect.height * 0.5f);
+
+            DrawVertex ringProto;
+            ringProto.primaryColor = 0u;
+            ringProto.secondaryColor = 0u;
+            ringProto.mode = static_cast<float>(PrimitiveMode::RoundedSolid);
+            ringProto.borderColor = ringColor.toRgba8();
+            ringProto.borderWidth = style.outlineWidth;
+            ringProto.rectHalfSize = Vec2(ringRect.width * 0.5f, ringRect.height * 0.5f);
+            ringProto.cornerRadii = ringRadii;
+            ringProto.squircleFactor = style.squircle ? 1.0f : 0.0f;
+            emitQuad(quadBounds, center, Vec2(0.0f, 0.0f), Vec2(1.0f, 1.0f), ringProto, kNoTexture);
+        }
     }
 
     if (style.insetShadow.isVisible()) {
@@ -320,8 +410,9 @@ void DrawList::addTexturedRect(
     }
 
     DrawVertex prototype;
-    prototype.primaryColor = tint;
+    prototype.primaryColor = tint.toRgba8();
     prototype.mode = static_cast<float>(PrimitiveMode::TexturedQuad);
+    prototype.borderStyle = textureId == kFontAtlasTexture ? 1.0f : 0.0f;
     const Vec2 center(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f);
     emitQuad(rect, center, uvMin, uvMax, prototype, textureId);
 }
@@ -331,33 +422,45 @@ void DrawList::addTextLayout(
     const Vec2& origin,
     const Color& color,
     const Shadow& textShadow) {
+    TextStyle basicStyle;
+    basicStyle.color = color;
+    basicStyle.textShadow = textShadow;
+    addTextLayout(layout, origin, basicStyle);
+}
+
+void DrawList::addTextLayout(
+    const TextLayoutResult& layout,
+    const Vec2& origin,
+    const TextStyle& style) {
     if (layout.glyphs.empty()) {
         return;
     }
 
-    if (textShadow.isVisible()) {
+    if (style.textShadow.isVisible()) {
         for (const PositionedGlyph& glyph : layout.glyphs) {
             if (!glyph.hasGeometry) {
                 continue;
             }
             const Rect shadowQuad(
-                origin.x + glyph.quad.x + textShadow.offset.x,
-                origin.y + glyph.quad.y + textShadow.offset.y,
+                origin.x + glyph.quad.x + style.textShadow.offset.x,
+                origin.y + glyph.quad.y + style.textShadow.offset.y,
                 glyph.quad.width,
                 glyph.quad.height);
             addTexturedRect(
                 shadowQuad,
                 glyph.uvMin,
                 glyph.uvMax,
-                textShadow.color,
+                style.textShadow.color,
                 kFontAtlasTexture);
         }
     }
 
-    if (color.a <= 0.0f) {
+    const bool hasGradient = style.gradientFill.isVisible();
+    if (!hasGradient && style.color.a <= 0.0f) {
         return;
     }
 
+    const float totalWidth = std::max(1.0f, layout.measuredSize.x);
     for (const PositionedGlyph& glyph : layout.glyphs) {
         if (!glyph.hasGeometry) {
             continue;
@@ -367,7 +470,27 @@ void DrawList::addTextLayout(
             origin.y + glyph.quad.y,
             glyph.quad.width,
             glyph.quad.height);
-        addTexturedRect(glyphQuad, glyph.uvMin, glyph.uvMax, color, kFontAtlasTexture);
+        Color glyphTint = style.color;
+        if (hasGradient) {
+            const float centerFactor = (glyph.quad.x + glyph.quad.width * 0.5f) / totalWidth;
+            glyphTint = evaluateTextGradientColor(style.gradientFill, centerFactor);
+        }
+        addTexturedRect(glyphQuad, glyph.uvMin, glyph.uvMax, glyphTint, kFontAtlasTexture);
+    }
+
+    if (style.decoration != TextDecoration::None) {
+        const Color decoColor = hasGradient ? style.gradientFill.startColor : style.color;
+        for (const TextLineSpan& line : layout.lines) {
+            if (line.width <= 0.0f) {
+                continue;
+            }
+            const float lineY = style.decoration == TextDecoration::Underline
+                ? origin.y + line.baselineY + style.underlineOffset
+                : origin.y + line.baselineY - line.ascent * 0.32f;
+            addFilledRect(
+                Rect(origin.x + line.x, lineY, line.width, style.decorationThickness),
+                decoColor);
+        }
     }
 }
 
@@ -400,6 +523,232 @@ void DrawList::addTriangle(
     _indices.push_back(baseVertex + 2);
 
     appendIndicesForCurrentBatch(3, currentTexture());
+}
+
+void DrawList::addPolyline(
+    std::span<const Vec2> points,
+    float thickness,
+    const Color& color,
+    bool closed) {
+    if (points.size() < 2 || thickness <= 0.0f || color.a <= 0.0f) {
+        return;
+    }
+
+    const float halfWidth = thickness * 0.5f;
+    const Transform2D xform = currentTransform();
+    const size_t segCount = closed ? points.size() : (points.size() - 1);
+
+    auto makeVertex = [&](const Vec2& pos) -> DrawVertex {
+        DrawVertex v;
+        v.position = xform.isIdentity() ? pos : xform.apply(pos);
+        v.primaryColor = color.toRgba8();
+        v.mode = static_cast<float>(PrimitiveMode::TexturedQuad);
+        return v;
+    };
+
+    for (size_t i = 0; i < segCount; i++) {
+        const Vec2 a = points[i];
+        const Vec2 b = points[(i + 1) % points.size()];
+        const Vec2 delta = b - a;
+        const float len = std::sqrt(delta.x * delta.x + delta.y * delta.y);
+        if (len < 0.001f) {
+            continue;
+        }
+        const Vec2 normal(-delta.y / len * halfWidth, delta.x / len * halfWidth);
+
+        const uint32_t baseVertex = static_cast<uint32_t>(_vertices.size());
+        _vertices.push_back(makeVertex(a - normal));
+        _vertices.push_back(makeVertex(b - normal));
+        _vertices.push_back(makeVertex(b + normal));
+        _vertices.push_back(makeVertex(a + normal));
+
+        _indices.push_back(baseVertex + 0);
+        _indices.push_back(baseVertex + 1);
+        _indices.push_back(baseVertex + 2);
+        _indices.push_back(baseVertex + 0);
+        _indices.push_back(baseVertex + 2);
+        _indices.push_back(baseVertex + 3);
+        appendIndicesForCurrentBatch(6, kNoTexture);
+
+        if (i > 0 || closed) {
+            const uint32_t capBase = static_cast<uint32_t>(_vertices.size());
+            const int capSegs = 6;
+            _vertices.push_back(makeVertex(a));
+            for (int c = 0; c <= capSegs; c++) {
+                const float angle = (kPi * 2.0f * static_cast<float>(c)) / static_cast<float>(capSegs);
+                _vertices.push_back(makeVertex(Vec2(
+                    a.x + std::cos(angle) * halfWidth,
+                    a.y + std::sin(angle) * halfWidth)));
+            }
+            for (int c = 0; c < capSegs; c++) {
+                _indices.push_back(capBase);
+                _indices.push_back(capBase + 1 + static_cast<uint32_t>(c));
+                _indices.push_back(capBase + 2 + static_cast<uint32_t>(c));
+            }
+            appendIndicesForCurrentBatch(static_cast<uint32_t>(capSegs * 3), kNoTexture);
+        }
+    }
+}
+
+void DrawList::addPolygonFill(std::span<const Vec2> points, const Color& color) {
+    if (points.size() < 3 || color.a <= 0.0f) {
+        return;
+    }
+
+    std::vector<Vec2> poly(points.begin(), points.end());
+    if (poly.size() >= 2 &&
+        std::fabs(poly.front().x - poly.back().x) < 0.001f &&
+        std::fabs(poly.front().y - poly.back().y) < 0.001f) {
+        poly.pop_back();
+    }
+    if (poly.size() < 3) {
+        return;
+    }
+
+    double signedArea = 0.0;
+    for (size_t i = 0; i < poly.size(); i++) {
+        const Vec2& p0 = poly[i];
+        const Vec2& p1 = poly[(i + 1) % poly.size()];
+        signedArea += static_cast<double>(p0.x) * p1.y - static_cast<double>(p1.x) * p0.y;
+    }
+    if (signedArea < 0.0) {
+        std::reverse(poly.begin(), poly.end());
+    }
+
+    const Transform2D xform = currentTransform();
+    const uint32_t baseVertex = static_cast<uint32_t>(_vertices.size());
+    for (const Vec2& p : poly) {
+        DrawVertex v;
+        v.position = xform.isIdentity() ? p : xform.apply(p);
+        v.primaryColor = color.toRgba8();
+        v.mode = static_cast<float>(PrimitiveMode::TexturedQuad);
+        _vertices.push_back(v);
+    }
+
+    auto cross2D = [](const Vec2& a, const Vec2& b, const Vec2& c) -> float {
+        return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    };
+    auto pointInTri = [&](const Vec2& p, const Vec2& a, const Vec2& b, const Vec2& c) -> bool {
+        const float c1 = cross2D(a, b, p);
+        const float c2 = cross2D(b, c, p);
+        const float c3 = cross2D(c, a, p);
+        return c1 >= -0.0001f && c2 >= -0.0001f && c3 >= -0.0001f;
+    };
+
+    std::vector<uint32_t> remaining(poly.size());
+    for (size_t i = 0; i < poly.size(); i++) {
+        remaining[i] = static_cast<uint32_t>(i);
+    }
+
+    uint32_t addedIndices = 0;
+    size_t guard = remaining.size() * remaining.size() + 4;
+    size_t cursor = 0;
+    while (remaining.size() > 3 && guard > 0) {
+        guard -= 1;
+        const size_t count = remaining.size();
+        const uint32_t iPrev = remaining[(cursor + count - 1) % count];
+        const uint32_t iCurr = remaining[cursor % count];
+        const uint32_t iNext = remaining[(cursor + 1) % count];
+
+        const Vec2& a = poly[iPrev];
+        const Vec2& b = poly[iCurr];
+        const Vec2& c = poly[iNext];
+        if (cross2D(a, b, c) > 0.00001f) {
+            bool containsOther = false;
+            for (size_t k = 0; k < count; k++) {
+                const uint32_t testIdx = remaining[k];
+                if (testIdx == iPrev || testIdx == iCurr || testIdx == iNext) {
+                    continue;
+                }
+                if (pointInTri(poly[testIdx], a, b, c)) {
+                    containsOther = true;
+                    break;
+                }
+            }
+            if (!containsOther) {
+                _indices.push_back(baseVertex + iPrev);
+                _indices.push_back(baseVertex + iCurr);
+                _indices.push_back(baseVertex + iNext);
+                addedIndices += 3;
+                remaining.erase(remaining.begin() + static_cast<ptrdiff_t>(cursor % count));
+                if (cursor >= remaining.size()) {
+                    cursor = 0;
+                }
+                continue;
+            }
+        }
+        cursor = (cursor + 1) % remaining.size();
+    }
+
+    if (remaining.size() == 3) {
+        _indices.push_back(baseVertex + remaining[0]);
+        _indices.push_back(baseVertex + remaining[1]);
+        _indices.push_back(baseVertex + remaining[2]);
+        addedIndices += 3;
+    }
+
+    if (addedIndices > 0) {
+        appendIndicesForCurrentBatch(addedIndices, kNoTexture);
+    }
+}
+
+void DrawList::addArcStroke(
+    const Vec2& center,
+    float radius,
+    float startAngleRadians,
+    float sweepRadians,
+    float thickness,
+    const Color& color,
+    int segments) {
+    if (radius <= 0.0f || thickness <= 0.0f || color.a <= 0.0f || segments < 4) {
+        return;
+    }
+    if (std::fabs(sweepRadians) < 0.001f) {
+        return;
+    }
+
+    const float halfThickness = thickness * 0.5f;
+    const float innerR = std::max(0.0f, radius - halfThickness);
+    const float outerR = radius + halfThickness;
+    const Transform2D xform = currentTransform();
+    const uint32_t baseVertex = static_cast<uint32_t>(_vertices.size());
+
+    for (int i = 0; i <= segments; i++) {
+        const float t = static_cast<float>(i) / static_cast<float>(segments);
+        const float angle = startAngleRadians + sweepRadians * t;
+        const float cs = std::cos(angle);
+        const float sn = std::sin(angle);
+
+        DrawVertex outerV;
+        const Vec2 outerPt(center.x + cs * outerR, center.y + sn * outerR);
+        outerV.position = xform.isIdentity() ? outerPt : xform.apply(outerPt);
+        outerV.primaryColor = color.toRgba8();
+        outerV.mode = static_cast<float>(PrimitiveMode::TexturedQuad);
+
+        DrawVertex innerV;
+        const Vec2 innerPt(center.x + cs * innerR, center.y + sn * innerR);
+        innerV.position = xform.isIdentity() ? innerPt : xform.apply(innerPt);
+        innerV.primaryColor = color.toRgba8();
+        innerV.mode = static_cast<float>(PrimitiveMode::TexturedQuad);
+
+        _vertices.push_back(outerV);
+        _vertices.push_back(innerV);
+    }
+
+    for (int i = 0; i < segments; i++) {
+        const uint32_t v0 = baseVertex + static_cast<uint32_t>(i * 2);
+        const uint32_t v1 = v0 + 1;
+        const uint32_t v2 = v0 + 2;
+        const uint32_t v3 = v0 + 3;
+        _indices.push_back(v0);
+        _indices.push_back(v2);
+        _indices.push_back(v1);
+        _indices.push_back(v1);
+        _indices.push_back(v2);
+        _indices.push_back(v3);
+    }
+
+    appendIndicesForCurrentBatch(static_cast<uint32_t>(segments * 6), kNoTexture);
 }
 
 void DrawList::rescaleTextureUvs(TextureId textureId, float scaleX, float scaleY) {
@@ -435,6 +784,39 @@ std::span<const uint32_t> DrawList::indices() const {
 
 std::span<const DrawCommand> DrawList::commands() const {
     return _commands;
+}
+
+uint64_t DrawList::frameHash() const {
+    static_assert(sizeof(DrawVertex) == 92, "DrawVertex must remain tightly packed");
+    uint64_t h = kHashOffset;
+    const uint64_t counts[3] = {
+        static_cast<uint64_t>(_vertices.size()),
+        static_cast<uint64_t>(_indices.size()),
+        static_cast<uint64_t>(_commands.size())
+    };
+    h = hashBytes(h, counts, sizeof(counts));
+    if (!_vertices.empty()) {
+        h = hashBytes(h, _vertices.data(), _vertices.size() * sizeof(DrawVertex));
+    }
+    if (!_indices.empty()) {
+        h = hashBytes(h, _indices.data(), _indices.size() * sizeof(uint32_t));
+    }
+    for (const DrawCommand& cmd : _commands) {
+        const uint32_t kind = static_cast<uint32_t>(cmd.kind);
+        h = hashBytes(h, &kind, sizeof(kind));
+        h = hashBytes(h, &cmd.indexOffset, sizeof(cmd.indexOffset));
+        h = hashBytes(h, &cmd.indexCount, sizeof(cmd.indexCount));
+        h = hashBytes(h, &cmd.vertexOffset, sizeof(cmd.vertexOffset));
+        h = hashBytes(h, &cmd.clipRect, sizeof(cmd.clipRect));
+        h = hashBytes(h, &cmd.textureId, sizeof(cmd.textureId));
+        if (cmd.kind != DrawCommandKind::Triangles) {
+            h = hashBytes(h, &cmd.effect.bounds, sizeof(cmd.effect.bounds));
+            h = hashBytes(h, &cmd.effect.radii, sizeof(cmd.effect.radii));
+            h = hashBytes(h, &cmd.effect.blurRadius, sizeof(cmd.effect.blurRadius));
+            h = hashBytes(h, &cmd.effect.opacity, sizeof(cmd.effect.opacity));
+        }
+    }
+    return h == 0 ? 1 : h;
 }
 
 bool DrawList::isEmpty() const {

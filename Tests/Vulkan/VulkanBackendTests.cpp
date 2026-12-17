@@ -534,4 +534,63 @@ HOLO_TEST(VulkanRender_WhenMultipleBackdropBlursAndNestedOpacityLayersDrawn_Isol
     backend.destroyTexture(backdropTex);
 }
 
+HOLO_TEST(VulkanBackend_BlockAllocatorAndDynamicRenderingConfig_BehavesPredictably) {
+    constexpr int kWidth = 64;
+    constexpr int kHeight = 64;
+    HeadlessVulkanContext vk(kWidth, kHeight);
+    if (!vk.isAvailable()) {
+        return;
+    }
+
+    holo::Context ui;
+    holo::VulkanBackend backend(
+        ui,
+        vk.physicalDevice(),
+        vk.device(),
+        vk.queue(),
+        vk.queueFamily(),
+        vk.renderPass());
+    HOLO_EXPECT(backend.isValid());
+
+    std::vector<uint8_t> bluePx(8u * 8u * 4u, 0u);
+    for (size_t i = 0; i < bluePx.size(); i += 4) {
+        bluePx[i + 2] = 245u;
+        bluePx[i + 3] = 255u;
+    }
+    const holo::TextureId t1 = backend.createTextureRgba8(8, 8, bluePx.data());
+    const holo::TextureId t2 = backend.createTextureRgba8(8, 8, bluePx.data());
+    HOLO_EXPECT(t1 != holo::kNoTexture && t2 != holo::kNoTexture);
+
+    ui.beginFrame(static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 0.0f, false);
+    holo::image(
+        t1,
+        holo::Vec2(24.0f, 24.0f),
+        holo::style().position(holo::Absolute).left(8.0f).top(8.0f));
+    ui.endFrame();
+
+    const std::vector<uint8_t> pixels = vk.executeAndReadback(backend);
+    const auto centerPx = vk.pixelAt(pixels, 18, 18);
+    HOLO_EXPECT(centerPx[0] <= 5 && centerPx[1] <= 5 && centerPx[2] >= 230);
+    HOLO_EXPECT(backend.allocatedMemoryBlockCount() <= 4u);
+
+    backend.destroyTexture(t1);
+    backend.destroyTexture(t2);
+
+    holo::VulkanBackendInfo badDynInfo;
+    badDynInfo.physicalDevice = vk.physicalDevice();
+    badDynInfo.device = vk.device();
+    badDynInfo.useDynamicRendering = true;
+    badDynInfo.colorFormat = VK_FORMAT_UNDEFINED;
+    holo::VulkanBackend invalidDynBackend(ui, badDynInfo);
+    HOLO_EXPECT(!invalidDynBackend.isValid());
+
+    holo::VulkanBackendInfo goodDynInfo;
+    goodDynInfo.physicalDevice = vk.physicalDevice();
+    goodDynInfo.device = vk.device();
+    goodDynInfo.useDynamicRendering = true;
+    goodDynInfo.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+    holo::VulkanBackend dynamicBackend(ui, goodDynInfo);
+    HOLO_EXPECT(dynamicBackend.isValid());
+}
+
 #endif

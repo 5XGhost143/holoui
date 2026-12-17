@@ -268,3 +268,25 @@ HOLO_TEST(Build_WhenAtlasGrowsMidLayout_UpdatesEarlierGlyphUvsConsistently) {
     HOLO_EXPECT_NEAR(result.glyphs.front().uvMax.x, latestFirst.uvMax.x, 0.0001f);
     HOLO_EXPECT_NEAR(result.glyphs.front().uvMax.y, latestFirst.uvMax.y, 0.0001f);
 }
+
+HOLO_TEST(Build_WhenTransformWhiteSpaceTabularAndUnderlineConfigured_FormatsLinesAccurately) {
+    holo::FontAtlas atlas;
+    holo::TextStyle style;
+    style.fontFamily = "fallback";
+    style.fontSize = 18.0f;
+    style.wrap = true;
+    style.whiteSpace = holo::WhiteSpace::Nowrap;
+    style.transform = holo::Uppercase;
+    style.tabularNums = true;
+    style.decoration = holo::Underline;
+
+    const holo::TextLayoutResult result = holo::TextLayout::build(
+        atlas,
+        "item 123 456",
+        style,
+        40.0f);
+
+    HOLO_EXPECT(result.lineCount == 1);
+    HOLO_EXPECT(!result.lines.empty());
+    HOLO_EXPECT(result.glyphs.front().codepoint == 'I');
+}

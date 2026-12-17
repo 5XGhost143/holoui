@@ -313,3 +313,65 @@ Renders a subtle horizontal divider rule stretching across its parent container.
   - `background(holo::var("border"))`
   - `marginBlock(4)`
 - **Widget Type Token**: `holo::Separator` (`WidgetType::Separator`).
+
+---
+
+### `holo::skeleton`
+
+```cpp
+void skeleton(const Style& customStyle = Style());
+```
+
+Renders an animated shimmering placeholder block (`@keyframes` opacity pulse over a horizontal `surface-elevated` / `border` linear gradient) for loading states.
+
+- **Parameters**:
+  - `customStyle`: Width, height, corner radius, or alignment overrides (defaults: `.height(16).radius(8)`).
+
+---
+
+## Icons, Vector Paths & Loading Indicators
+
+- `holo::icon(IconKind kind, float size = 18.0f, const Style& customStyle = Style())`: Renders any of the 45+ built-in Lucide-style UI icons (`Close`, `Minimize`, `Maximize`, `Restore`, `Check`, `ChevronDown`..`Right`, `Search`, `Settings`, `Eye`, `EyeOff`, `Plus`, `Minus`, `Trash`, `Copy`, `Edit`, `Info`, `Warning`, `Error`, `Success`, `Menu`, `Folder`, `File`, `Lock`, `Unlock`, `Sun`, `Moon`, `Refresh`, `Command`, etc.).
+- `holo::svgIcon(std::string_view svgPathData, float size = 18.0f, bool filled = false, const Style& customStyle = Style(), float viewBoxSize = 24.0f)`: Parses and renders arbitrary SVG path `d` commands (`M/L/H/V/C/S/Q/T/A/Z`).
+- `holo::iconGlyph(std::string_view fontFamily, uint32_t codepoint, float size = 18.0f, const Style& customStyle = Style())`: Renders glyphs from loaded `.ttf` icon fonts.
+- `holo::iconButton(IconKind, const Style& = Style(), bool enabled = true)` and `holo::button(IconKind, std::string_view label, ...)`.
+- `holo::spinner(float size = 20.0f, const Style& customStyle = Style())`: Animated SDF circular loading arc.
+
+---
+
+## Extended Inputs, Scroll & Data Widgets
+
+- **Text Editing Upgrade**: `textInput` now includes mouse-drag / `Shift+Arrow` selection with `selectionColor()`, `Ctrl+C/X/V` clipboard support, and `Ctrl+Z` / `Ctrl+Y` undo/redo stacks.
+- `holo::passwordInput(placeholder, value, customStyle, enabled)`: Masked password input with built-in Eye/EyeOff toggle.
+- `holo::textArea(placeholder, value, customStyle, enabled)`: Multi-line text input (`WhiteSpace::PreWrap`, `Enter` inserts `\n`).
+- `holo::beginField(label, customStyle)` / `holo::endField(errorText, helperText)`: Form field wrapper with validation error/helper footer.
+- `holo::virtualList(id, itemCount, itemHeight, renderCallback, customStyle)`: Viewport-windowed virtual scrolling for 100k+ items.
+- `holo::beginTable(id, columns, state, customStyle)` / `beginTableRow` / `tableCell` / `beginTableCell` / `endTableCell` / `endTableRow` / `endTable`: Sticky sortable headers and draggable column resize handles.
+
+---
+
+## Overlays, Modals, Menus, Toasts & Drag/Drop
+
+- `holo::pushOverlay()` / `holo::popOverlay()`: Escapes enclosing clips (`OverflowMode::Hidden` / `Scroll`) onto the top-level overlay layer.
+- `holo::pushFocusScope(bool trapFocus)` / `holo::popFocusScope()` & `holo::arrowNavigate(...)`.
+- `holo::tooltip(text, customStyle)`: Hover-delayed tooltip anchored to the preceding widget with viewport clamping.
+- `holo::beginModal(id, open, customStyle)` / `endModal()` & `holo::beginDrawer(id, open, side, customStyle)` / `endDrawer()`: Backdrop dimming, outside-click & `Escape` dismissal, and `Tab` focus trapping.
+- `holo::beginContextMenu(id, customStyle)` / `holo::menuItem(label, shortcut, enabled)` / `endContextMenu()`: Right-click context menus.
+- `holo::toast(title, message, variant, durationSec)` & `holo::setToastPosition(ToastPosition)`.
+- `holo::beginDragSource(type, data, ghostLabel)` / `holo::acceptDropTarget(type, outData)`.
+
+---
+
+## Custom Titlebar, App Controls & `UiDevMode` Tools
+
+- `holo::beginTitleBar(title, preset, nativeHwnd, customStyle)` / `holo::endTitleBar()` / `holo::titleBar(...)`: Custom frameless titlebar supporting `TitleBarStylePreset::Windows` and `TitleBarStylePreset::MacOS` controls, OS window drag zones, and custom child widgets.
+- `holo::select(label, selectedIndex, items, ...)` & `holo::combobox(label, selectedIndex, items, filterQuery, ...)`.
+- `holo::tabs(id, activeIndex, labels, ...)` & `holo::segmentedControl(id, activeIndex, labels, ...)`.
+- `holo::collapsingHeader(title, open, ...)`, `holo::progressBar(fraction, ...)`, `holo::badge(label, variant, ...)`, `holo::chip(label, removedOut, ...)`, `holo::avatar(texture, initials, size, online, ...)`, `holo::radio(label, selectedValue, optionValue, ...)`.
+- `holo::numberInput(label, value, min, max, step, ...)` (stepper + scrub drag) and `holo::colorPicker(label, color, ...)`.
+- `holo::commandPalette(id, open, query, items, ...)`: Fuzzy command search modal.
+- `holo::beginSplitPane(id, splitRatio, vertical, ...)` / `holo::splitPaneNext()` / `holo::endSplitPane()`.
+- **DevTools (`ctx.setUiDevMode(true)` required; no-op by default)**:
+  - `holo::showInspector()`: Live hovered box-model overlay and metrics tooltip.
+  - `holo::debugMetrics()`: Frame time, layout time, node/command/vertex/layer/atlas HUD.
+  - `holo::devThemeEditor()`: Live theme preset switcher and variable editor.

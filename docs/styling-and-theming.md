@@ -42,6 +42,7 @@ Style Style::childStyleFor(WidgetType targetWidget) const;
 
 - **`mergedWith(overrideStyle)`**: Returns a `Style` containing all set properties of `*this`, with any property explicitly set on `overrideStyle` taking precedence. Conditional `.when(...)` rules and `.child(...)` rules from both styles are concatenated in order; pseudo-state styles (`.hover(...)`, `.active(...)`, etc.) are recursively merged via `mergedWith`.
 - **`childStyleFor(targetWidget)`**: Collects and merges all `.child(...)` rules matching ` WidgetType::Any` or `targetWidget`.
+- **`holo::StyleVariants<Key>`**: CVA-style type-safe variant builder (`.base(style)`, `.add(key, variantStyle)`, `.resolve(key, overrideStyle)`).
 
 ### CSS Property Inheritance
 
@@ -74,6 +75,13 @@ Length em(float value);
 Length rem(float value);
 Length vw(float value);
 Length vh(float value);
+Length cqw(float value);
+Length cqh(float value);
+Length cqi(float value);
+Length cqb(float value);
+Length minContent();
+Length maxContent();
+Length fitContent();
 ```
 
 | Expression | CSS Equivalent | Resolution Semantics |
@@ -82,8 +90,9 @@ Length vh(float value);
 | `holo::percent(50)` | `50%` | `0.50f * parentExtent` (parent content width for horizontal properties, parent content height for vertical properties, element's own font size for `fontSize`). |
 | `holo::em(1.5f)` | `1.5em` | `1.5f * elementFontSize` (for `fontSize(...)` itself, `1.5f * parentFontSize`). |
 | `holo::rem(1.25f)` | `1.25rem` | `1.25f * context.rootFontSize()` (`16.0f` default). |
-| `holo::vw(10)` | `10vw` | `0.10f * viewportWidth`. |
-| `holo::vh(25)` | `25vh` | `0.25f * viewportHeight`. |
+| `holo::vw(10)` / `holo::vh(25)` | `10vw` / `25vh` | Percentage of viewport width/height. |
+| `holo::cqw(50)` / `holo::cqh(25)` / `cqi` / `cqb` | `50cqw` / `25cqh` | Percentage of the enclosing container's resolved width/height (falls back to viewport size). |
+| `holo::minContent()` / `maxContent()` / `fitContent()` | `min-content` / `max-content` / `fit-content` | Content-driven intrinsic sizing hints. |
 | `holo::Auto` | `auto` | Automatic sizing or centering margin (`margin(0, holo::Auto)` horizontally centers a fixed/max-width block inside its container). |
 | `holo::var("radius")` | `var(--radius)` | Looks up the named length variable in `StyleStore` for the active theme. |
 
@@ -184,6 +193,7 @@ struct Color {
     constexpr Color(float red, float green, float blue, float alpha = 1.0f);
 
     constexpr Color withOpacity(float factor) const;
+    constexpr Color withAlpha(float alphaValue) const;
     uint32_t toRgba8() const;
     static Color fromHex(std::string_view hex);
 };
@@ -191,13 +201,15 @@ struct Color {
 Color rgb(int red, int green, int blue);
 Color rgba(int red, int green, int blue, float alpha);
 Color hsl(float hueDegrees, float saturationPercent, float lightnessPercent, float alpha = 1.0f);
+Color oklch(float lightness, float chroma, float hueDegrees, float alpha = 1.0f);
+Color colorMix(const Color& first, const Color& second, float factor = 0.5f);
 ```
 
 - **Normalized Channels**: `r`, `g`, `b`, `a` are stored in `[0.0f, 1.0f]`.
 - **`Color::fromHex(hex)`**: Parses CSS hex strings (`"#rgb"`, `"#rgba"`, `"#rrggbb"`, `"#rrggbbaa"`, with or without leading `#`) as well as `"transparent"` (`Color(0, 0, 0, 0)`).
-- **`holo::rgb(r, g, b)`**: Integer RGB channels in `[0, 255]`, `alpha = 1.0f`.
-- **`holo::rgba(r, g, b, alpha)`**: Integer RGB channels in `[0, 255]`, floating-point `alpha` in `[0.0f, 1.0f]`.
-- **`holo::hsl(hueDegrees, saturationPercent, lightnessPercent, alpha)`**: CSS `hsl()` conversion (`hueDegrees` wraps modulo `360.0f`, `saturationPercent` and `lightnessPercent` in `[0.0f, 100.0f]`, `alpha` in `[0.0f, 1.0f]`).
+- **`holo::rgb(r, g, b)` / `rgba(r, g, b, alpha)` / `hsl(...)`**: Standard sRGB and HSL color constructors.
+- **`holo::oklch(lightness, chroma, hueDegrees, alpha)`**: Perceptual OKLCH color constructor mapped to gamut-clamped sRGB.
+- **`holo::colorMix(first, second, factor)`**: Perceptual OKLab color interpolation between two colors (also available dynamically for `ColorSpec` tokens via `holo::colorMix(tokenA, tokenB, factor)` and `holo::withAlpha(token, alpha)`).
 
 ### `holo::LightDarkColor` (`Style/StyleToken.h`)
 
@@ -225,17 +237,36 @@ enum class BrushKind : uint8_t {
     None = 0,
     Solid = 1,
     LinearGradient = 2,
-    RadialGradient = 3
+    RadialGradient = 3,
+    ConicGradient = 4
 };
 
 Brush linearGradient(float angleDegrees, const Color& startColor, const Color& endColor);
 Brush linearGradient(float angleDegrees, std::string_view startHex, std::string_view endHex);
+Brush linearGradient(
+    float angleDegrees,
+    const Color& startColor,
+    const Color& midColor,
+    const Color& endColor,
+    float midStop = 0.5f);
 Brush radialGradient(const Color& centerColor, const Color& edgeColor);
-Brush radialGradient(std::string_view centerHex, std::string_view edgeHex);
+Brush conicGradient(float startAngleDegrees, const Color& startColor, const Color& endColor);
+Brush conicGradient(float startAngleDegrees, std::string_view startHex, std::string_view endHex);
+Brush repeatingLinearGradient(
+    float angleDegrees,
+    const Color& startColor,
+    const Color& endColor,
+    float repeatFraction = 0.25f);
+Brush repeatingRadialGradient(
+    const Color& centerColor,
+    const Color& edgeColor,
+    float repeatFraction = 0.25f);
 ```
 
-- **`linearGradient(angleDegrees, start, end)`**: Evaluates a smooth analytical linear gradient inside the rounded SDF shape using CSS angle convention (`0` deg = bottom-to-top, `90` deg = left-to-right, `135` deg = top-left to bottom-right, `180` deg = top-to-bottom).
-- **`radialGradient(center, edge)`**: Evaluates an elliptical radial gradient radiating from `center` at the box midpoint to `edge` at the outer box boundary.
+- **`linearGradient(...)`**: Evaluates a 2-stop or 3-stop (`midColor`, `midStop`) analytical linear gradient (`0` deg = bottom-to-top, `90` deg = left-to-right).
+- **`radialGradient(...)`**: Evaluates an elliptical radial gradient from center to edge.
+- **`conicGradient(...)`**: Evaluates a sweeping angular conic gradient around the box center starting at `startAngleDegrees` (supports 2-stop and 3-stop).
+- **`repeatingLinearGradient` / `repeatingRadialGradient` / `Brush::repeated(frac)`**: Tiles the gradient smoothly across `repeatFraction` periods.
 
 ### `holo::Shadow` & `holo::Inset` (`Drawing/Shadow.h`)
 
@@ -329,18 +360,28 @@ Every `Context` pre-populates the following built-in design tokens for both `hol
 | `Style border(const Length& widthValue, const ColorSpec& borderColorValue) const` | Sets inward border thickness and stroke color (`border-box` semantics). |
 | `Style borderWidth(const Length& widthValue) const` | Updates border thickness alone. |
 | `Style borderColor(const ColorSpec& colorValue) const` | Updates border stroke color alone. |
+| `Style borderStyle(BorderStyle styleValue) const` | Selects `Solid` (default), `Dashed`, `Dotted`, or `Double` border rendering in the UI shader. |
 | `Style outline(const Length& widthValue, const ColorSpec& outlineColorValue) const` | Draws a non-layout-shifting focus/highlight ring outside the element's border-box. |
+| `Style outlineOffset(const Length& offsetValue) const` | Shifts the outer outline/ring outward from the border-box edge (`outline-offset`). |
+| `Style ring(const Length& widthValue, const ColorSpec& ringColorValue, const Length& offsetValue = 2.0f) const` | Tailwind-style focus ring combining `outline(...)` and `outlineOffset(...)`. |
 
 ### 3. Visual Fill, Opacity, Rounding & Shadows
 
 | Method Signature | Description |
 | --- | --- |
-| `Style background(const BrushSpec& brushValue) const` | Sets solid color, hex, `lightDark`, `var`, `linearGradient`, or `radialGradient` fill. |
+| `Style background(const BrushSpec& brushValue) const` | Sets solid color, hex, `lightDark`, `var`, `withAlpha`, `colorMix`, linear/radial/conic or repeating gradient fill. |
 | `Style color(const ColorSpec& textColorValue) const` | Sets foreground text color (inherited by children). |
+| `Style accentColor(const ColorSpec& accentColorValue) const` | Sets widget accent highlight tint (`accent-color`). |
+| `Style caretColor(const ColorSpec& caretColorValue) const` | Overrides text input caret color (`caret-color`). |
+| `Style selectionColor(const ColorSpec& selectionColorValue) const` | Configures text selection highlight background (`::selection`). |
 | `Style opacity(float value) const` | Element/subtree opacity in `[0.0f, 1.0f]`. Containers with children and `opacity < 1.0f` automatically render into an isolated opacity group layer. |
 | `Style radius(const Length& uniform) const` | Sets uniform corner radius on all 4 corners (clamped automatically per CSS overlapping-curve rules). |
 | `Style radius(const Length& topLeft, const Length& topRight, const Length& bottomRight, const Length& bottomLeft) const` | Sets independent corner radii clockwise starting from top-left. |
+| `Style squircle(bool enabled = true) const` | Enables continuous Apple-style superellipse squircle corners in the SDF shader. |
+| `Style clipPath(ClipShape shape) const` / `Style clipCircle() const` | Clips the box or isolated layer to `ClipShape::Circle` or `ClipShape::Ellipse`. |
+| `Style maskFade(float topPixels, float bottomPixels = 0.0f) const` | Applies vertical top/bottom alpha mask gradients across the element or scroll container. |
 | `Style shadow(float offsetX, float offsetY, float blurRadius, const ColorSpec& shadowColor, float spreadRadius = 0.0f) const` | Configures an analytical SDF outer drop shadow. |
+| `Style shadowLayer(float offsetX, float offsetY, float blurRadius, const ColorSpec& shadowColor, float spreadRadius = 0.0f) const` | Adds a stacked secondary outer drop shadow for multi-layer elevation. |
 | `Style shadow(InsetTag, float offsetX, float offsetY, float blurRadius, const ColorSpec& shadowColor, float spreadRadius = 0.0f) const` | Configures an analytical SDF inner (`holo::Inset`) shadow clipped cleanly to the rounded box interior. |
 | `Style textShadow(float offsetX, float offsetY, float blurRadius, const ColorSpec& shadowColor) const` | Configures a drop shadow behind rendered text glyphs. |
 
@@ -352,6 +393,12 @@ Every `Context` pre-populates the following built-in design tokens for both `hol
 | `Style blur(float radiusPixels) const` | Isolates the element and its children into an offscreen layer and blurs the layer by `radiusPixels`. |
 | `Style brightness(float factor) const` | Multiplies the isolated layer's RGB luminance by `factor` (`1.0f` = unchanged, `> 1.0f` = brighter, `< 1.0f` = darker). |
 | `Style grayscale(float amount) const` | Desaturates the isolated layer toward Rec. 709 luminance (`0.0f` = full color, `1.0f` = pure grayscale). |
+| `Style saturate(float factor) const` | Adjusts color saturation (`0.0f` = monochrome, `1.0f` = normal, `> 1.0f` = vivid). |
+| `Style contrast(float factor) const` | Adjusts contrast (`1.0f` = normal). |
+| `Style hueRotate(float degrees) const` | Rotates pixel hue around the luminance axis by `degrees`. |
+| `Style sepia(float amount) const` | Applies a warm sepia tone filter in `[0.0f, 1.0f]`. |
+| `Style invert(float amount) const` | Inverts RGB channels by `amount` in `[0.0f, 1.0f]`. |
+| `Style blendMode(BlendMode mode) const` | Sets compositing blend mode (`Normal`, `Multiply`, `Screen`, `Overlay`) on the element layer. |
 
 ### 5. Typography & Text Layout
 
@@ -364,6 +411,13 @@ Every `Context` pre-populates the following built-in design tokens for both `hol
 | `Style letterSpacing(const Length& spacingValue) const` | Extra tracking added between consecutive glyphs (`0px` default). Inherited. |
 | `Style textAlign(TextAlign alignment) const` | Horizontal alignment: `TextAlign::Left`, `TextAlign::Center`, or `TextAlign::Right`. Inherited. |
 | `Style textAlign(AlignMode alignment) const` | Overload accepting `holo::Start` (`Left`), `holo::Center` (`Center`), or `holo::End` (`Right`). Inherited. |
+| `Style textDecoration(TextDecoration decoration) const` | Adds `holo::Underline` or `holo::LineThrough` strokes. |
+| `Style underlineOffset(float pixels) const` | Offsets underline vertical placement (`text-underline-offset`). |
+| `Style decorationThickness(float pixels) const` | Sets thickness of underline/line-through lines (`text-decoration-thickness`). |
+| `Style textTransform(TextTransform transform) const` | Transforms text case during layout (`Uppercase`, `Lowercase`, `Capitalize`). |
+| `Style tabularNums(bool enabled = true) const` | Forces uniform tabular advance widths for ASCII digits `'0'`–`'9'` (`font-variant-numeric: tabular-nums`). |
+| `Style whiteSpace(WhiteSpace mode) const` | Controls whitespace and wrapping (`Normal`, `Nowrap`, `Pre`, `PreWrap`). |
+| `Style textGradient(const BrushSpec& gradient) const` | Fills text glyphs with an interpolated background gradient (`bg-clip-text text-transparent`). |
 | `Style ellipsis(bool enabled = true) const` | Appends `"..."` when text overflows its available width or `lineClamp` limit. |
 | `Style lineClamp(int maxLines) const` | Caps multi-line wrapped text to at most `maxLines` lines (implicitly truncating with `"..."` when `ellipsis` is enabled or `lineClamp > 0`). |
 | `Style textBalance(bool enabled = true) const` | Balances wrapped line widths across multi-line headings (`text-wrap: balance`) to eliminate single-word orphans. |
@@ -379,7 +433,8 @@ Every `Context` pre-populates the following built-in design tokens for both `hol
 | `Style focusVisible(const Style& stateStyle) const` | Applied only when the widget was focused via keyboard navigation (`:focus-visible`). |
 | `Style disabled(const Style& stateStyle) const` | Applied when `enabled == false` is passed to the widget (`:disabled`). |
 | `Style checked(const Style& stateStyle) const` | Applied when a `checkbox` or `toggle` is `true` (`:checked`). |
-| `Style when(const StyleCondition& condition, const Style& matchingStyle) const` | Evaluates a parent `:has()` state or container-size query and merges `matchingStyle` when true. |
+| `Style startingStyle(const Style& initialStyle) const` | Mount-time starting values transitioned immediately on the element's first frame (`@starting-style`). |
+| `Style when(const StyleCondition& condition, const Style& matchingStyle) const` | Evaluates a parent `:has()`, reduced-motion, or container-size query and merges `matchingStyle` when true. |
 | `Style child(WidgetType targetWidget, const Style& nestedStyle) const` | CSS nesting: applies `nestedStyle` to all descendant widgets of type `targetWidget` (e.g., `holo::Button`, `holo::Text`, or `WidgetType::Any`). |
 
 #### Available `StyleCondition` Predicates (`Style/LayoutTypes.h`)
@@ -388,6 +443,7 @@ Every `Context` pre-populates the following built-in design tokens for both `hol
 inline constexpr StyleCondition hasFocusedChild;
 inline constexpr StyleCondition hasHoveredChild;
 inline constexpr StyleCondition hasActiveChild;
+inline constexpr StyleCondition reducedMotion;
 
 StyleCondition widthBelow(float pixels);
 StyleCondition widthAbove(float pixels);

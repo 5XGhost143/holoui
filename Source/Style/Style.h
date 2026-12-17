@@ -32,6 +32,7 @@ public:
         TransitionProperty property = TransitionProperty::All;
         float durationSeconds = 0.0f;
         EasingCurve curve = EasingCurve(EasingKind::Ease);
+        float delaySeconds = 0.0f;
     };
 
     struct ConditionalRule {
@@ -49,7 +50,23 @@ public:
         float durationSeconds = 0.0f;
         int iterations = 1;
         EasingCurve curve = EasingCurve(EasingKind::EaseInOut);
+        bool scrollDriven = false;
+        float scrollRange = 0.0f;
     };
+
+    struct LayoutTransitionSpec {
+        float durationSeconds = 0.0f;
+        EasingCurve curve = EasingCurve(EasingKind::EaseOut);
+    };
+
+    struct RareData;
+
+    Style() = default;
+    Style(const Style& other);
+    Style(Style&& other) noexcept;
+    Style& operator=(const Style& other);
+    Style& operator=(Style&& other) noexcept;
+    ~Style();
 
     Style width(const Length& value) const;
     Style height(const Length& value) const;
@@ -58,6 +75,7 @@ public:
     Style minHeight(const Length& value) const;
     Style maxHeight(const Length& value) const;
     Style aspectRatio(float ratio) const;
+    Style objectFit(ObjectFit fitMode) const;
 
     Style padding(const Length& uniform) const;
     Style padding(const Length& vertical, const Length& horizontal) const;
@@ -82,10 +100,19 @@ public:
     Style border(const Length& widthValue, const ColorSpec& borderColorValue) const;
     Style borderWidth(const Length& widthValue) const;
     Style borderColor(const ColorSpec& colorValue) const;
+    Style borderStyle(BorderStyle styleValue) const;
     Style outline(const Length& widthValue, const ColorSpec& outlineColorValue) const;
+    Style outlineOffset(const Length& offsetValue) const;
+    Style ring(
+        const Length& widthValue,
+        const ColorSpec& ringColorValue,
+        const Length& offsetValue = 2.0f) const;
 
     Style background(const BrushSpec& brushValue) const;
     Style color(const ColorSpec& textColorValue) const;
+    Style accentColor(const ColorSpec& accentColorValue) const;
+    Style caretColor(const ColorSpec& caretColorValue) const;
+    Style selectionColor(const ColorSpec& selectionColorValue) const;
     Style opacity(float value) const;
 
     Style flex(FlexDirection direction = FlexDirection::Row) const;
@@ -98,12 +125,16 @@ public:
     Style align(JustifyContent value) const;
     Style alignSelf(AlignMode value) const;
     Style alignSelf(JustifyContent value) const;
+    Style placeItems(AlignMode value) const;
+    Style placeContent(JustifyContent value) const;
     Style grow(float value) const;
     Style shrink(float value) const;
     Style wrap(bool enabled) const;
+    Style divide(const Length& widthValue, const ColorSpec& dividerColor) const;
 
     Style grid(const GridTemplate& columns) const;
     Style grid(SubgridTag) const;
+    Style gridAutoFlowDense(bool enabled = true) const;
     Style gridGap(const Length& value) const;
     Style column(int startLine, int endLine) const;
     Style row(int startLine, int endLine) const;
@@ -114,6 +145,11 @@ public:
         const Length& topRight,
         const Length& bottomRight,
         const Length& bottomLeft) const;
+    Style squircle(bool enabled = true) const;
+    Style clipPath(ClipShape shape) const;
+    Style clipCircle() const;
+    Style maskFade(float topPixels, float bottomPixels = 0.0f) const;
+
     Style shadow(
         float offsetX,
         float offsetY,
@@ -122,6 +158,12 @@ public:
         float spreadRadius = 0.0f) const;
     Style shadow(
         InsetTag,
+        float offsetX,
+        float offsetY,
+        float blurRadius,
+        const ColorSpec& shadowColor,
+        float spreadRadius = 0.0f) const;
+    Style shadowLayer(
         float offsetX,
         float offsetY,
         float blurRadius,
@@ -137,6 +179,12 @@ public:
     Style blur(float radiusPixels) const;
     Style brightness(float factor) const;
     Style grayscale(float amount) const;
+    Style saturate(float factor) const;
+    Style contrast(float factor) const;
+    Style hueRotate(float degrees) const;
+    Style sepia(float amount) const;
+    Style invert(float amount) const;
+    Style blendMode(BlendMode mode) const;
 
     Style font(std::string_view familyName) const;
     Style fontSize(const Length& sizeValue) const;
@@ -145,6 +193,13 @@ public:
     Style letterSpacing(const Length& spacingValue) const;
     Style textAlign(TextAlign alignment) const;
     Style textAlign(AlignMode alignment) const;
+    Style textDecoration(TextDecoration decoration) const;
+    Style underlineOffset(float pixels) const;
+    Style decorationThickness(float pixels) const;
+    Style textTransform(TextTransform transform) const;
+    Style tabularNums(bool enabled = true) const;
+    Style whiteSpace(WhiteSpace mode) const;
+    Style textGradient(const BrushSpec& gradient) const;
     Style ellipsis(bool enabled = true) const;
     Style lineClamp(int maxLines) const;
     Style textBalance(bool enabled = true) const;
@@ -156,6 +211,7 @@ public:
     Style focusVisible(const Style& stateStyle) const;
     Style disabled(const Style& stateStyle) const;
     Style checked(const Style& stateStyle) const;
+    Style startingStyle(const Style& initialStyle) const;
 
     Style when(const StyleCondition& condition, const Style& matchingStyle) const;
     Style child(WidgetType targetWidget, const Style& nestedStyle) const;
@@ -164,6 +220,10 @@ public:
     Style scale(float uniformFactor) const;
     Style scale(float scaleX, float scaleY) const;
     Style rotate(float angleDegrees) const;
+    Style rotateX(float angleDegrees) const;
+    Style rotateY(float angleDegrees) const;
+    Style skew(float degX, float degY) const;
+    Style perspective(float distancePixels) const;
     Style origin(AlignMode transformOrigin) const;
 
     Style transition(float durationSeconds, const EasingCurve& curve = EasingCurve(EasingKind::Ease)) const;
@@ -171,26 +231,54 @@ public:
         TransitionProperty property,
         float durationSeconds,
         const EasingCurve& curve = EasingCurve(EasingKind::Ease)) const;
+    Style transitionDelay(float delaySeconds) const;
+    Style stagger(float delayPerSiblingSeconds) const;
+    Style layoutTransition(
+        float durationSeconds,
+        const EasingCurve& curve = EasingCurve(EasingKind::EaseOut)) const;
+    Style viewTransition(std::string_view groupName) const;
     Style animation(
         const Keyframes& keyframesValue,
         float durationSeconds,
         int iterationCount = 1,
         const EasingCurve& curve = EasingCurve(EasingKind::EaseInOut)) const;
+    Style scrollDriven(const Keyframes& keyframesValue, float maxScrollRange = 0.0f) const;
 
     Style cursor(CursorKind cursorValue) const;
     Style overflow(OverflowMode overflowValue) const;
     Style smoothScroll(bool enabled = true) const;
+    Style scrollSnap(ScrollSnapType snapType) const;
+    Style scrollSnapAlign(AlignMode alignMode) const;
+    Style overscrollContain(bool enabled = true) const;
+    Style scrollbarWidth(float pixels) const;
+    Style scrollbarColor(const ColorSpec& thumbColor) const;
+    Style scrollbarGutterStable(bool enabled = true) const;
+    Style pointerEvents(bool enabled) const;
+    Style userSelect(bool enabled) const;
+
     Style zIndex(int layerIndex) const;
     Style position(PositionMode mode) const;
+    Style sticky() const;
     Style top(const Length& value) const;
     Style right(const Length& value) const;
     Style bottom(const Length& value) const;
     Style left(const Length& value) const;
+    Style inset(const Length& value) const;
+    Style insetInline(const Length& horizontal) const;
+    Style insetBlock(const Length& vertical) const;
+    Style anchorName(std::string_view name) const;
+    Style positionAnchor(std::string_view anchorNameValue) const;
+    Style positionArea(AlignMode vertical, AlignMode horizontal = AlignMode::Center) const;
     Style visible(bool isVisibleValue) const;
+    Style windowDragRegion(bool enabled = true) const;
 
     Style mergedWith(const Style& overrideStyle) const;
+    void applyOverridesFrom(const Style& overrideStyle);
     Style childStyleFor(WidgetType targetWidget) const;
     bool hasChildRules() const;
+    bool hasConditionalRules() const;
+    bool hasHoverRules() const;
+    bool isEmpty() const;
     const std::vector<TransitionSpec>& transitions() const;
 
 private:
@@ -198,13 +286,16 @@ private:
     friend class LayoutEngine;
     friend class MotionEngine;
 
+    Style cloneMutated() const;
+    const RareData* rareData() const;
+    RareData& mutableRare();
+
     Length _width;
     Length _height;
     Length _minWidth;
     Length _maxWidth;
     Length _minHeight;
     Length _maxHeight;
-    std::optional<float> _aspectRatio;
 
     Length _paddingTop;
     Length _paddingRight;
@@ -218,8 +309,7 @@ private:
 
     Length _borderWidth;
     ColorSpec _borderColor;
-    Length _outlineWidth;
-    ColorSpec _outlineColor;
+    std::optional<BorderStyle> _borderStyle;
 
     BrushSpec _background;
     ColorSpec _textColor;
@@ -236,58 +326,21 @@ private:
     std::optional<float> _flexShrink;
     std::optional<bool> _flexWrap;
 
-    std::optional<GridTemplate> _gridColumns;
-    std::optional<int> _columnStart;
-    std::optional<int> _columnEnd;
-    std::optional<int> _rowStart;
-    std::optional<int> _rowEnd;
-
     Length _radiusTopLeft;
     Length _radiusTopRight;
     Length _radiusBottomRight;
     Length _radiusBottomLeft;
-    std::optional<ShadowSpec> _outerShadow;
-    std::optional<ShadowSpec> _insetShadow;
-    std::optional<ShadowSpec> _textShadow;
 
-    std::optional<float> _backdropBlur;
-    std::optional<float> _blur;
-    std::optional<float> _brightness;
-    std::optional<float> _grayscale;
-
-    std::optional<std::string> _fontFamily;
     Length _fontSize;
     std::optional<int> _fontWeight;
     std::optional<float> _lineHeight;
     Length _letterSpacing;
     std::optional<TextAlign> _textAlign;
-    std::optional<bool> _ellipsis;
-    std::optional<int> _lineClamp;
-    std::optional<bool> _textBalance;
+    std::optional<TextDecoration> _textDecoration;
     std::optional<bool> _textWrap;
 
-    std::shared_ptr<Style> _hoverStyle;
-    std::shared_ptr<Style> _activeStyle;
-    std::shared_ptr<Style> _focusStyle;
-    std::shared_ptr<Style> _focusVisibleStyle;
-    std::shared_ptr<Style> _disabledStyle;
-    std::shared_ptr<Style> _checkedStyle;
-
-    std::vector<ConditionalRule> _conditionalRules;
-    std::vector<ChildRule> _childRules;
-
-    Length _translateX;
-    Length _translateY;
-    std::optional<Vec2> _scale;
-    std::optional<float> _rotateDegrees;
-    std::optional<AlignMode> _transformOrigin;
-
-    std::vector<TransitionSpec> _transitions;
-    std::optional<AnimationSpec> _animation;
-
     std::optional<CursorKind> _cursor;
-    std::optional<OverflowMode> _overflow;
-    std::optional<bool> _smoothScroll;
+    std::optional<bool> _pointerEvents;
     std::optional<int> _zIndex;
     std::optional<PositionMode> _positionMode;
     Length _top;
@@ -295,6 +348,107 @@ private:
     Length _bottom;
     Length _left;
     std::optional<bool> _visible;
+
+    uint32_t _rareHandle = 0;
+    bool _isEmpty = true;
+};
+
+struct Style::RareData {
+    std::optional<float> aspectRatio;
+    std::optional<ObjectFit> objectFit;
+
+    Length outlineWidth;
+    ColorSpec outlineColor;
+    Length outlineOffset;
+
+    ColorSpec accentColor;
+    ColorSpec caretColor;
+    ColorSpec selectionColor;
+
+    Length divideWidth;
+    ColorSpec divideColor;
+
+    std::optional<GridTemplate> gridColumns;
+    std::optional<bool> gridAutoFlowDense;
+    std::optional<int> columnStart;
+    std::optional<int> columnEnd;
+    std::optional<int> rowStart;
+    std::optional<int> rowEnd;
+
+    std::optional<bool> squircle;
+    std::optional<ClipShape> clipShape;
+    std::optional<float> maskFadeTop;
+    std::optional<float> maskFadeBottom;
+    std::optional<ShadowSpec> outerShadow;
+    std::optional<ShadowSpec> secondaryShadow;
+    std::optional<ShadowSpec> insetShadow;
+    std::optional<ShadowSpec> textShadow;
+
+    std::optional<float> backdropBlur;
+    std::optional<float> blur;
+    std::optional<float> brightness;
+    std::optional<float> grayscale;
+    std::optional<float> saturate;
+    std::optional<float> contrast;
+    std::optional<float> hueRotateDegrees;
+    std::optional<float> sepia;
+    std::optional<float> invert;
+    std::optional<BlendMode> blendMode;
+
+    std::optional<std::string_view> fontFamily;
+    std::optional<float> underlineOffset;
+    std::optional<float> decorationThickness;
+    std::optional<TextTransform> textTransform;
+    std::optional<bool> tabularNums;
+    std::optional<WhiteSpace> whiteSpace;
+    BrushSpec textGradient;
+    std::optional<bool> ellipsis;
+    std::optional<int> lineClamp;
+    std::optional<bool> textBalance;
+
+    std::shared_ptr<Style> hoverStyle;
+    std::shared_ptr<Style> activeStyle;
+    std::shared_ptr<Style> focusStyle;
+    std::shared_ptr<Style> focusVisibleStyle;
+    std::shared_ptr<Style> disabledStyle;
+    std::shared_ptr<Style> checkedStyle;
+    std::shared_ptr<Style> startingStyle;
+
+    std::vector<ConditionalRule> conditionalRules;
+    std::vector<ChildRule> childRules;
+
+    Length translateX;
+    Length translateY;
+    std::optional<Vec2> scale;
+    std::optional<float> rotateDegrees;
+    std::optional<float> rotateXDegrees;
+    std::optional<float> rotateYDegrees;
+    std::optional<Vec2> skewDegrees;
+    std::optional<float> perspective;
+    std::optional<AlignMode> transformOrigin;
+
+    std::vector<TransitionSpec> transitions;
+    std::optional<float> transitionDelaySeconds;
+    std::optional<float> staggerSeconds;
+    std::optional<LayoutTransitionSpec> layoutTransition;
+    std::optional<std::string_view> viewTransitionName;
+    std::optional<AnimationSpec> animation;
+
+    std::optional<OverflowMode> overflow;
+    std::optional<bool> smoothScroll;
+    std::optional<ScrollSnapType> scrollSnap;
+    std::optional<AlignMode> scrollSnapAlign;
+    std::optional<bool> overscrollContain;
+    std::optional<float> scrollbarWidth;
+    ColorSpec scrollbarColor;
+    std::optional<bool> scrollbarGutterStable;
+    std::optional<bool> userSelect;
+
+    std::optional<std::string_view> anchorName;
+    std::optional<std::string_view> positionAnchor;
+    std::optional<AlignMode> positionAreaY;
+    std::optional<AlignMode> positionAreaX;
+    std::optional<bool> windowDragRegion;
 };
 
 Style style();
@@ -314,4 +468,50 @@ private:
 };
 
 Keyframes keyframes();
+
+template <typename Key>
+class StyleVariants {
+public:
+    StyleVariants() = default;
+
+    explicit StyleVariants(const Style& baseStyle)
+        : _baseStyle(baseStyle) {
+    }
+
+    StyleVariants& base(const Style& baseStyle) {
+        _baseStyle = baseStyle;
+        return *this;
+    }
+
+    StyleVariants& add(const Key& key, const Style& variantStyle) {
+        for (Entry& entry : _entries) {
+            if (entry.key == key) {
+                entry.variantStyle = variantStyle;
+                return *this;
+            }
+        }
+        _entries.push_back(Entry{key, variantStyle});
+        return *this;
+    }
+
+    Style resolve(const Key& key, const Style& overrideStyle = Style()) const {
+        Style result = _baseStyle;
+        for (const Entry& entry : _entries) {
+            if (entry.key == key) {
+                result = result.mergedWith(entry.variantStyle);
+                break;
+            }
+        }
+        return result.mergedWith(overrideStyle);
+    }
+
+private:
+    struct Entry {
+        Key key;
+        Style variantStyle;
+    };
+
+    Style _baseStyle;
+    std::vector<Entry> _entries;
+};
 }

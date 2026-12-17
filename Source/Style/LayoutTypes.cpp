@@ -49,6 +49,14 @@ GridTemplate repeat(AutoFillTag, const GridTrack& track) {
     return grid;
 }
 
+GridTemplate repeat(AutoFitTag, const GridTrack& track) {
+    GridTemplate grid;
+    grid.autoFill = true;
+    grid.autoFit = true;
+    grid.repeatedTrack = track;
+    return grid;
+}
+
 StyleCondition widthBelow(float pixels) {
     return StyleCondition{ConditionKind::WidthBelow, pixels, false};
 }

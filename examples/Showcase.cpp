@@ -21,7 +21,6 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_win32.h>
 #elif defined(__linux__)
-#include <GL/glx.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
@@ -29,18 +28,14 @@
 #include <vulkan/vulkan_xlib.h>
 #endif
 
-#include <GL/gl.h>
-
 namespace {
 constexpr float kFixedDeltaTime = 1.0f / 60.0f;
 constexpr float kMinDeltaTime = 0.0001f;
 constexpr float kMaxDeltaTime = 0.1f;
 
 enum class ShowcaseBackend {
-    OpenGL,
     Vulkan,
-    D3D11,
-    D3D12
+    D3D11
 };
 
 struct ShowcaseState {
@@ -127,16 +122,12 @@ struct ShowcaseState {
 
 const char* backendName(ShowcaseBackend backend) {
     switch (backend) {
-    case ShowcaseBackend::OpenGL:
-        return "OpenGL 3.3";
     case ShowcaseBackend::Vulkan:
         return "Vulkan 1.1";
     case ShowcaseBackend::D3D11:
         return "Direct3D 11";
-    case ShowcaseBackend::D3D12:
-        return "Direct3D 12";
     }
-    return "OpenGL 3.3";
+    return "Vulkan 1.1";
 }
 
 std::vector<uint8_t> generateProceduralPreviewPixels(int width, int height) {
@@ -473,7 +464,7 @@ void buildShowcaseFrame(holo::Context& ui, ShowcaseState& state, ShowcaseBackend
     holo::text("• TrueType Atlas: UTF-8, Zeilenumbruch, Line-Clamp & Text-Balance");
     holo::text("• Layout: Border-Box, Flexbox, CSS Grid AutoFill & Container Queries");
     holo::text("• Effekte: Two-Pass Gaussian Backdrop-Blur, Filter & Opacity-Gruppen");
-    holo::text("• Backends: OpenGL, Vulkan, Direct3D 11 und Direct3D 12 aktiv");
+    holo::text("• Backends: Vulkan und Direct3D 11 aktiv");
     holo::end();
 
     holo::end();
@@ -493,12 +484,6 @@ void buildShowcaseFrame(holo::Context& ui, ShowcaseState& state, ShowcaseBackend
 #if defined(_WIN32)
 
 using Microsoft::WRL::ComPtr;
-using WglCreateContextAttribsArbFn = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
-
-constexpr int kWglMajorArb = 0x2091;
-constexpr int kWglMinorArb = 0x2092;
-constexpr int kWglProfileMaskArb = 0x9126;
-constexpr int kWglCoreBitArb = 0x00000001;
 
 holo::Key mapWin32Key(WPARAM key) {
     switch (key) {
@@ -656,106 +641,6 @@ bool pumpWin32(ShowcaseState& state) {
     return state.running;
 }
 
-HGLRC createGlCoreContext(HDC dc) {
-    PIXELFORMATDESCRIPTOR pfd{};
-    pfd.nSize = sizeof(pfd);
-    pfd.nVersion = 1;
-    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-    pfd.iPixelType = PFD_TYPE_RGBA;
-    pfd.cColorBits = 32;
-    pfd.cAlphaBits = 8;
-    const int pf = ChoosePixelFormat(dc, &pfd);
-    if (pf == 0 || !SetPixelFormat(dc, pf, &pfd)) {
-        return nullptr;
-    }
-    HGLRC legacy = wglCreateContext(dc);
-    if (legacy == nullptr || !wglMakeCurrent(dc, legacy)) {
-        return nullptr;
-    }
-    const auto createArb = reinterpret_cast<WglCreateContextAttribsArbFn>(
-        wglGetProcAddress("wglCreateContextAttribsARB"));
-    if (createArb != nullptr) {
-        const int attribs[] = {
-            kWglMajorArb, 3,
-            kWglMinorArb, 3,
-            kWglProfileMaskArb, kWglCoreBitArb,
-            0
-        };
-        HGLRC core = createArb(dc, nullptr, attribs);
-        if (core != nullptr) {
-            wglMakeCurrent(nullptr, nullptr);
-            wglDeleteContext(legacy);
-            wglMakeCurrent(dc, core);
-            return core;
-        }
-    }
-    return legacy;
-}
-
-using WglSwapIntervalFn = BOOL(WINAPI*)(int);
-
-void disableWglVsync(bool isEnabled) {
-    if (!isEnabled) {
-        return;
-    }
-    const auto swapInterval = reinterpret_cast<WglSwapIntervalFn>(wglGetProcAddress("wglSwapIntervalEXT"));
-    if (swapInterval != nullptr) {
-        swapInterval(0);
-    }
-}
-
-int runOpenGLWin32(HWND hwnd, ShowcaseState& state) {
-    HDC dc = GetDC(hwnd);
-    HGLRC glCtx = createGlCoreContext(dc);
-    if (glCtx == nullptr) {
-        ReleaseDC(hwnd, dc);
-        return 1;
-    }
-
-    int code = 0;
-    {
-        holo::Context ui;
-        state.ui = &ui;
-        holo::OpenGLBackend backend(ui);
-        if (!backend.isValid()) {
-            code = 1;
-        } else {
-            disableWglVsync(state.isBenchmark);
-            const auto previewPixels = generateProceduralPreviewPixels(128, 96);
-            state.previewTexture = backend.createTextureRgba8(128, 96, previewPixels.data());
-
-            int frames = 0;
-            while (pumpWin32(state)) {
-                if (state.isMinimized) {
-                    continue;
-                }
-                const holo::Color bg = ui.styleStore().resolveColorVar("bg");
-                glViewport(0, 0, state.width, state.height);
-                glClearColor(bg.r, bg.g, bg.b, 1.0f);
-                glClear(GL_COLOR_BUFFER_BIT);
-
-                buildShowcaseFrame(ui, state, ShowcaseBackend::OpenGL);
-                backend.render();
-                SwapBuffers(dc);
-
-                state.markFrameEnd();
-
-                frames += 1;
-                if (state.hasReachedFrameLimit(frames)) {
-                    break;
-                }
-            }
-            backend.destroyTexture(state.previewTexture);
-        }
-        state.ui = nullptr;
-    }
-
-    wglMakeCurrent(nullptr, nullptr);
-    wglDeleteContext(glCtx);
-    ReleaseDC(hwnd, dc);
-    return code;
-}
-
 int runD3D11Win32(HWND hwnd, ShowcaseState& state) {
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 2;
@@ -867,211 +752,6 @@ int runD3D11Win32(HWND hwnd, ShowcaseState& state) {
     }
 
     backend.destroyTexture(state.previewTexture);
-    state.ui = nullptr;
-    return exitCode;
-}
-
-bool createShowcaseD3D12Device(IDXGIFactory4* factory, ComPtr<ID3D12Device>& outDevice) {
-    if (SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(outDevice.GetAddressOf())))) {
-        return true;
-    }
-    ComPtr<IDXGIAdapter> warpAdapter;
-    if (FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(warpAdapter.GetAddressOf())))) {
-        return false;
-    }
-    return SUCCEEDED(
-        D3D12CreateDevice(warpAdapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(outDevice.GetAddressOf())));
-}
-
-bool acquireShowcaseD3D12Buffers(
-    IDXGISwapChain3* swapChain,
-    ID3D12Device* device,
-    ID3D12DescriptorHeap* rtvHeap,
-    UINT rtvStride,
-    ComPtr<ID3D12Resource> (&buffers)[2]) {
-    for (UINT i = 0; i < 2; i++) {
-        buffers[i].Reset();
-        if (FAILED(swapChain->GetBuffer(i, IID_PPV_ARGS(buffers[i].GetAddressOf())))) {
-            return false;
-        }
-        D3D12_CPU_DESCRIPTOR_HANDLE handle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += static_cast<SIZE_T>(i) * rtvStride;
-        device->CreateRenderTargetView(buffers[i].Get(), nullptr, handle);
-    }
-    return true;
-}
-
-void waitShowcaseD3D12Queue(
-    ID3D12CommandQueue* queue,
-    ID3D12Fence* fence,
-    HANDLE fenceEvent,
-    uint64_t& fenceVal) {
-    fenceVal += 1;
-    queue->Signal(fence, fenceVal);
-    if (fence->GetCompletedValue() < fenceVal) {
-        fence->SetEventOnCompletion(fenceVal, fenceEvent);
-        WaitForSingleObject(fenceEvent, INFINITE);
-    }
-}
-
-int runD3D12Win32(HWND hwnd, ShowcaseState& state) {
-    ComPtr<IDXGIFactory4> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) {
-        return 1;
-    }
-    ComPtr<ID3D12Device> device;
-    if (!createShowcaseD3D12Device(factory.Get(), device)) {
-        return 1;
-    }
-
-    D3D12_COMMAND_QUEUE_DESC qd{};
-    qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    ComPtr<ID3D12CommandQueue> queue;
-    if (FAILED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(queue.GetAddressOf())))) {
-        return 1;
-    }
-
-    DXGI_SWAP_CHAIN_DESC1 sd{};
-    sd.BufferCount = 2;
-    sd.Width = static_cast<UINT>(state.width);
-    sd.Height = static_cast<UINT>(state.height);
-    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    sd.SampleDesc.Count = 1;
-
-    ComPtr<IDXGISwapChain1> sc1;
-    ComPtr<IDXGISwapChain3> swapChain;
-    if (FAILED(factory->CreateSwapChainForHwnd(
-            queue.Get(),
-            hwnd,
-            &sd,
-            nullptr,
-            nullptr,
-            sc1.GetAddressOf())) ||
-        FAILED(sc1.As(&swapChain))) {
-        return 1;
-    }
-
-    D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
-    rtvDesc.NumDescriptors = 2;
-    rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    ComPtr<ID3D12DescriptorHeap> rtvHeap;
-    if (FAILED(device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(rtvHeap.GetAddressOf())))) {
-        return 1;
-    }
-    const UINT rtvStride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-
-    ComPtr<ID3D12Resource> buffers[2];
-    if (!acquireShowcaseD3D12Buffers(swapChain.Get(), device.Get(), rtvHeap.Get(), rtvStride, buffers)) {
-        return 1;
-    }
-
-    ComPtr<ID3D12CommandAllocator> alloc;
-    ComPtr<ID3D12GraphicsCommandList> cmd;
-    ComPtr<ID3D12Fence> fence;
-    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(alloc.GetAddressOf()))) ||
-        FAILED(device->CreateCommandList(
-            0,
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            alloc.Get(),
-            nullptr,
-            IID_PPV_ARGS(cmd.GetAddressOf()))) ||
-        FAILED(cmd->Close()) ||
-        FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.GetAddressOf())))) {
-        return 1;
-    }
-
-    uint64_t fenceVal = 0;
-    HANDLE fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (fenceEvent == nullptr) {
-        return 1;
-    }
-
-    holo::Context ui;
-    state.ui = &ui;
-    holo::D3D12Backend backend(ui, device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, queue.Get());
-    if (!backend.isValid()) {
-        CloseHandle(fenceEvent);
-        state.ui = nullptr;
-        return 1;
-    }
-
-    const auto previewPixels = generateProceduralPreviewPixels(128, 96);
-    state.previewTexture = backend.createTextureRgba8(128, 96, previewPixels.data());
-
-    int exitCode = 0;
-    int frames = 0;
-    int cachedW = state.width;
-    int cachedH = state.height;
-    while (pumpWin32(state)) {
-        if (state.isMinimized) {
-            continue;
-        }
-        if (state.width != cachedW || state.height != cachedH) {
-            waitShowcaseD3D12Queue(queue.Get(), fence.Get(), fenceEvent, fenceVal);
-            buffers[0].Reset();
-            buffers[1].Reset();
-            if (FAILED(swapChain->ResizeBuffers(
-                    2,
-                    static_cast<UINT>(state.width),
-                    static_cast<UINT>(state.height),
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
-                    0)) ||
-                !acquireShowcaseD3D12Buffers(swapChain.Get(), device.Get(), rtvHeap.Get(), rtvStride, buffers)) {
-                exitCode = 1;
-                break;
-            }
-            cachedW = state.width;
-            cachedH = state.height;
-        }
-
-        const UINT idx = swapChain->GetCurrentBackBufferIndex();
-        alloc->Reset();
-        cmd->Reset(alloc.Get(), nullptr);
-
-        D3D12_RESOURCE_BARRIER toRt{};
-        toRt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        toRt.Transition.pResource = buffers[idx].Get();
-        toRt.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        toRt.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-        toRt.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        cmd->ResourceBarrier(1, &toRt);
-
-        D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
-        rtv.ptr += static_cast<SIZE_T>(idx) * rtvStride;
-
-        const holo::Color bg = ui.styleStore().resolveColorVar("bg");
-        const FLOAT clearRgba[4] = {bg.r, bg.g, bg.b, 1.0f};
-        cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-        cmd->ClearRenderTargetView(rtv, clearRgba, 0, nullptr);
-
-        buildShowcaseFrame(ui, state, ShowcaseBackend::D3D12);
-        backend.render(cmd.Get(), rtv);
-
-        D3D12_RESOURCE_BARRIER toPres = toRt;
-        toPres.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        toPres.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
-        cmd->ResourceBarrier(1, &toPres);
-        cmd->Close();
-
-        ID3D12CommandList* lists[] = {cmd.Get()};
-        queue->ExecuteCommandLists(1, lists);
-        swapChain->Present(state.isBenchmark ? 0 : 1, 0);
-
-        waitShowcaseD3D12Queue(queue.Get(), fence.Get(), fenceEvent, fenceVal);
-
-        state.markFrameEnd();
-
-        frames += 1;
-        if (state.hasReachedFrameLimit(frames)) {
-            break;
-        }
-    }
-
-    waitShowcaseD3D12Queue(queue.Get(), fence.Get(), fenceEvent, fenceVal);
-    backend.destroyTexture(state.previewTexture);
-    CloseHandle(fenceEvent);
     state.ui = nullptr;
     return exitCode;
 }
@@ -1537,12 +1217,8 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
     ShowWindow(hwnd, smokeTest ? SW_HIDE : SW_SHOW);
 
     int code = 1;
-    if (backend == ShowcaseBackend::OpenGL) {
-        code = runOpenGLWin32(hwnd, state);
-    } else if (backend == ShowcaseBackend::D3D11) {
+    if (backend == ShowcaseBackend::D3D11) {
         code = runD3D11Win32(hwnd, state);
-    } else if (backend == ShowcaseBackend::D3D12) {
-        code = runD3D12Win32(hwnd, state);
     } else if (backend == ShowcaseBackend::Vulkan) {
         const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
         VkApplicationInfo app{};
@@ -1586,44 +1262,6 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
 }
 
 #elif defined(__linux__)
-
-using GlxCreateContextAttribsArbFn = GLXContext (*)(
-    Display*,
-    GLXFBConfig,
-    GLXContext,
-    Bool,
-    const int*);
-using GlxSwapIntervalExtFn = void (*)(Display*, GLXDrawable, int);
-using GlxSwapIntervalMesaFn = int (*)(unsigned int);
-using GlxSwapIntervalSgiFn = int (*)(int);
-
-constexpr int kGlxContextMajorVersionArb = 0x2091;
-constexpr int kGlxContextMinorVersionArb = 0x2092;
-constexpr int kGlxContextProfileMaskArb = 0x9126;
-constexpr int kGlxContextCoreProfileBitArb = 0x00000001;
-
-void disableGlxVsync(Display* display, GLXDrawable drawable, bool isEnabled) {
-    if (!isEnabled) {
-        return;
-    }
-    const auto swapExt = reinterpret_cast<GlxSwapIntervalExtFn>(
-        glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXSwapIntervalEXT")));
-    if (swapExt != nullptr) {
-        swapExt(display, drawable, 0);
-        return;
-    }
-    const auto swapMesa = reinterpret_cast<GlxSwapIntervalMesaFn>(
-        glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXSwapIntervalMESA")));
-    if (swapMesa != nullptr) {
-        swapMesa(0);
-        return;
-    }
-    const auto swapSgi = reinterpret_cast<GlxSwapIntervalSgiFn>(
-        glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXSwapIntervalSGI")));
-    if (swapSgi != nullptr) {
-        swapSgi(0);
-    }
-}
 
 struct X11Ctx {
     Display* display = nullptr;
@@ -1722,7 +1360,7 @@ bool pumpX11(ShowcaseState& state, void* raw) {
 }
 
 int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
-    if (backend == ShowcaseBackend::D3D11 || backend == ShowcaseBackend::D3D12) {
+    if (backend != ShowcaseBackend::Vulkan) {
         return 1;
     }
     Display* dpy = XOpenDisplay(nullptr);
@@ -1737,179 +1375,57 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
     } else if (benchmark) {
         state.frameLimit = ShowcaseState::kBenchmarkFrames;
     }
-    if (backend == ShowcaseBackend::Vulkan) {
-        Window win = XCreateSimpleWindow(
-            dpy,
-            DefaultRootWindow(dpy),
-            0,
-            0,
-            static_cast<unsigned int>(state.width),
-            static_cast<unsigned int>(state.height),
-            1,
-            0,
-            0);
-        XSelectInput(
-            dpy,
-            win,
-            ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
-                ButtonReleaseMask | PointerMotionMask | StructureNotifyMask);
-        Atom wmDel = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
-        XSetWMProtocols(dpy, win, &wmDel, 1);
-        if (!smokeTest) {
-            XMapWindow(dpy, win);
-        }
-
-        const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
-        VkApplicationInfo app{};
-        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        app.pApplicationName = "HoloShowcase";
-        app.applicationVersion = 1;
-        app.apiVersion = VK_API_VERSION_1_1;
-        VkInstanceCreateInfo ci{};
-        ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-        ci.pApplicationInfo = &app;
-        ci.enabledExtensionCount = 2;
-        ci.ppEnabledExtensionNames = exts;
-
-        int code = 1;
-        VkInstance vkInst = VK_NULL_HANDLE;
-        if (vkCreateInstance(&ci, nullptr, &vkInst) == VK_SUCCESS) {
-            VkXlibSurfaceCreateInfoKHR si{};
-            si.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
-            si.dpy = dpy;
-            si.window = win;
-            VkSurfaceKHR surf = VK_NULL_HANDLE;
-            if (vkCreateXlibSurfaceKHR(vkInst, &si, nullptr, &surf) == VK_SUCCESS) {
-                X11Ctx env{dpy, wmDel};
-                code = runVulkanShowcase(vkInst, surf, state, &pumpX11, &env);
-                vkDestroySurfaceKHR(vkInst, surf, nullptr);
-            }
-            vkDestroyInstance(vkInst, nullptr);
-        }
-        XDestroyWindow(dpy, win);
-        XCloseDisplay(dpy);
-        state.printBenchmark(backendName(backend));
-        return code;
-    }
-
-    const int attribs[] = {
-        GLX_X_RENDERABLE, True,
-        GLX_DRAWABLE_TYPE, GLX_WINDOW_BIT,
-        GLX_RENDER_TYPE, GLX_RGBA_BIT,
-        GLX_X_VISUAL_TYPE, GLX_TRUE_COLOR,
-        GLX_RED_SIZE, 8,
-        GLX_GREEN_SIZE, 8,
-        GLX_BLUE_SIZE, 8,
-        GLX_ALPHA_SIZE, 8,
-        GLX_DOUBLEBUFFER, True,
-        None
-    };
-    int count = 0;
-    GLXFBConfig* cfgs = glXChooseFBConfig(dpy, DefaultScreen(dpy), attribs, &count);
-    if (cfgs == nullptr || count == 0) {
-        XCloseDisplay(dpy);
-        return 1;
-    }
-    GLXFBConfig cfg = cfgs[0];
-    XFree(cfgs);
-
-    XVisualInfo* vi = glXGetVisualFromFBConfig(dpy, cfg);
-    if (vi == nullptr) {
-        XCloseDisplay(dpy);
-        return 1;
-    }
-    Colormap cmap = XCreateColormap(dpy, RootWindow(dpy, vi->screen), vi->visual, AllocNone);
-    XSetWindowAttributes swa{};
-    swa.colormap = cmap;
-    swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask |
-        ButtonPressMask | ButtonReleaseMask | PointerMotionMask | StructureNotifyMask;
-
-    Window win = XCreateWindow(
+    Window win = XCreateSimpleWindow(
         dpy,
-        RootWindow(dpy, vi->screen),
+        DefaultRootWindow(dpy),
         0,
         0,
         static_cast<unsigned int>(state.width),
         static_cast<unsigned int>(state.height),
+        1,
         0,
-        vi->depth,
-        InputOutput,
-        vi->visual,
-        CWColormap | CWEventMask,
-        &swa);
+        0);
+    XSelectInput(
+        dpy,
+        win,
+        ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
+            ButtonReleaseMask | PointerMotionMask | StructureNotifyMask);
     Atom wmDel = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(dpy, win, &wmDel, 1);
     if (!smokeTest) {
         XMapWindow(dpy, win);
     }
 
-    const auto createArb = reinterpret_cast<GlxCreateContextAttribsArbFn>(
-        glXGetProcAddressARB(reinterpret_cast<const GLubyte*>("glXCreateContextAttribsARB")));
-    GLXContext glCtx = nullptr;
-    if (createArb != nullptr) {
-        const int ca[] = {
-            kGlxContextMajorVersionArb, 3,
-            kGlxContextMinorVersionArb, 3,
-            kGlxContextProfileMaskArb, kGlxContextCoreProfileBitArb,
-            None
-        };
-        glCtx = createArb(dpy, cfg, nullptr, True, ca);
-    }
-    if (glCtx == nullptr) {
-        glCtx = glXCreateNewContext(dpy, cfg, GLX_RGBA_TYPE, nullptr, True);
-    }
-    XFree(vi);
-    if (glCtx == nullptr || !glXMakeCurrent(dpy, win, glCtx)) {
-        if (glCtx != nullptr) {
-            glXDestroyContext(dpy, glCtx);
-        }
-        XDestroyWindow(dpy, win);
-        XFreeColormap(dpy, cmap);
-        XCloseDisplay(dpy);
-        return 1;
-    }
+    const char* exts[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "HoloShowcase";
+    app.applicationVersion = 1;
+    app.apiVersion = VK_API_VERSION_1_1;
+    VkInstanceCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ci.pApplicationInfo = &app;
+    ci.enabledExtensionCount = 2;
+    ci.ppEnabledExtensionNames = exts;
 
-    X11Ctx env{dpy, wmDel};
-    int code = 0;
-    {
-        holo::Context ui;
-        state.ui = &ui;
-        holo::OpenGLBackend backend(ui);
-        if (!backend.isValid()) {
-            code = 1;
-        } else {
-            disableGlxVsync(dpy, win, state.isBenchmark);
-            const auto previewPixels = generateProceduralPreviewPixels(128, 96);
-            state.previewTexture = backend.createTextureRgba8(128, 96, previewPixels.data());
-            int frames = 0;
-            while (pumpX11(state, &env)) {
-                if (state.isMinimized) {
-                    continue;
-                }
-                const holo::Color bg = ui.styleStore().resolveColorVar("bg");
-                glViewport(0, 0, state.width, state.height);
-                glClearColor(bg.r, bg.g, bg.b, 1.0f);
-                glClear(GL_COLOR_BUFFER_BIT);
-                buildShowcaseFrame(ui, state, ShowcaseBackend::OpenGL);
-                backend.render();
-                glXSwapBuffers(dpy, win);
-                state.markFrameEnd();
-                frames += 1;
-                if (state.hasReachedFrameLimit(frames)) {
-                    break;
-                }
-            }
-            backend.destroyTexture(state.previewTexture);
+    int code = 1;
+    VkInstance vkInst = VK_NULL_HANDLE;
+    if (vkCreateInstance(&ci, nullptr, &vkInst) == VK_SUCCESS) {
+        VkXlibSurfaceCreateInfoKHR si{};
+        si.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+        si.dpy = dpy;
+        si.window = win;
+        VkSurfaceKHR surf = VK_NULL_HANDLE;
+        if (vkCreateXlibSurfaceKHR(vkInst, &si, nullptr, &surf) == VK_SUCCESS) {
+            X11Ctx env{dpy, wmDel};
+            code = runVulkanShowcase(vkInst, surf, state, &pumpX11, &env);
+            vkDestroySurfaceKHR(vkInst, surf, nullptr);
         }
-        state.ui = nullptr;
+        vkDestroyInstance(vkInst, nullptr);
     }
-
-    state.printBenchmark(backendName(backend));
-    glXMakeCurrent(dpy, None, nullptr);
-    glXDestroyContext(dpy, glCtx);
     XDestroyWindow(dpy, win);
-    XFreeColormap(dpy, cmap);
     XCloseDisplay(dpy);
+    state.printBenchmark(backendName(backend));
     return code;
 }
 
@@ -1919,7 +1435,7 @@ int launchShowcase(ShowcaseBackend backend, bool smokeTest, bool benchmark) {
 int main(int argc, char** argv) {
     bool smokeTest = false;
     bool benchmark = false;
-    ShowcaseBackend backend = ShowcaseBackend::OpenGL;
+    ShowcaseBackend backend = ShowcaseBackend::Vulkan;
 
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--smoke-test") == 0) {
@@ -1930,10 +1446,6 @@ int main(int argc, char** argv) {
             backend = ShowcaseBackend::Vulkan;
         } else if (std::strcmp(argv[i], "--backend=d3d11") == 0) {
             backend = ShowcaseBackend::D3D11;
-        } else if (std::strcmp(argv[i], "--backend=d3d12") == 0) {
-            backend = ShowcaseBackend::D3D12;
-        } else if (std::strcmp(argv[i], "--backend=opengl") == 0) {
-            backend = ShowcaseBackend::OpenGL;
         }
     }
 

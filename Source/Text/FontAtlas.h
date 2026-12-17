@@ -65,7 +65,7 @@ public:
 
     int atlasWidth() const;
     int atlasHeight() const;
-    std::span<const uint8_t> pixelsRgba8() const;
+    std::span<const uint8_t> pixelsR8() const;
     uint64_t revision() const;
 
 private:

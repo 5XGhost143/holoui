@@ -5,6 +5,9 @@
 #include "Geometry/Vec2.h"
 #include "Input/InputState.h"
 #include "Layout/LayoutEngine.h"
+#include "Memory/EpochCache.h"
+#include "Memory/FlatMap.h"
+#include "Memory/FrameArena.h"
 #include "Motion/MotionEngine.h"
 #include "Style/ComputedStyle.h"
 #include "Style/Style.h"
@@ -14,14 +17,60 @@
 #include "Text/TextStyle.h"
 
 #include <cstdint>
+#include <functional>
 #include <span>
+#include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace holo {
 inline constexpr float kDefaultFrameDeltaSeconds = 1.0f / 60.0f;
 inline constexpr float kDefaultRootFontSize = 16.0f;
+
+struct ToastItem {
+    uint64_t uid = 0;
+    std::string title;
+    std::string message;
+    ToastVariant variant = ToastVariant::Info;
+    float remainingSeconds = 4.0f;
+    float totalSeconds = 4.0f;
+};
+
+struct PopupRuntimeState {
+    bool open = false;
+    Vec2 anchorPos;
+    float hoverSeconds = 0.0f;
+    int highlightedIndex = -1;
+    std::string filterText;
+    uint64_t lastSeenFrame = 0;
+};
+
+struct DragDropState {
+    bool active = false;
+    bool pendingPress = false;
+    uint64_t sourceId = 0;
+    Vec2 pressPos;
+    std::string type;
+    std::string data;
+    std::string label;
+};
+
+struct ClipboardCallbacks {
+    std::function<std::string()> getText;
+    std::function<void(std::string_view)> setText;
+};
+
+struct FrameMetrics {
+    float frameMs = 0.0f;
+    float layoutMs = 0.0f;
+    uint32_t nodeCount = 0;
+    uint32_t drawCommandCount = 0;
+    uint32_t vertexCount = 0;
+    uint32_t indexCount = 0;
+    uint32_t layerCount = 0;
+    int atlasWidth = 0;
+    int atlasHeight = 0;
+};
 
 struct WidgetInteraction {
     uint64_t id = 0;
@@ -37,10 +86,15 @@ struct WidgetInteraction {
 
 struct TextEditState {
     size_t caretByte = 0;
+    size_t selectionAnchorByte = 0;
     float scrollX = 0.0f;
+    float scrollY = 0.0f;
     bool selectAll = false;
+    bool revealPassword = false;
     bool wasFocused = false;
     uint64_t lastSeenFrame = 0;
+    std::vector<std::string> undoStack;
+    std::vector<std::string> redoStack;
 };
 
 class Context {
@@ -81,6 +135,59 @@ public:
     void setVar(std::string_view name, int pixels);
     void setRootFontSize(float rootFontSize);
     float rootFontSize() const;
+    void setReducedMotion(bool enabled);
+    bool prefersReducedMotion() const;
+    void setUiDevMode(bool enabled);
+    bool uiDevMode() const;
+    void syncWithSystemSettings();
+
+    void setClipboardCallbacks(ClipboardCallbacks callbacks);
+    std::string readClipboard() const;
+    void writeClipboard(std::string_view utf8Text);
+
+    void pushId(uint64_t id);
+    void pushId(std::string_view id);
+    void popId();
+
+    bool shortcut(
+        Key key,
+        bool ctrl = false,
+        bool shift = false,
+        bool alt = false,
+        bool allowWhileTyping = false) const;
+
+    void registerWindowChromeRect(WindowHitZone zone, const Rect& bounds);
+    WindowHitZone hitTestWindowChrome(float x, float y) const;
+    bool wantsWindowDrag(float x, float y) const;
+
+    const FrameMetrics& metrics() const;
+    void markTextInputFocused();
+    std::string_view visibleLabel(std::string_view rawLabel) const;
+
+    void pushOverlay();
+    void popOverlay();
+    void pushFocusScope(bool trapFocus = true);
+    void popFocusScope();
+
+    PopupRuntimeState& popupState(uint64_t id);
+    DragDropState& dragDropState();
+    void pushToast(
+        std::string_view title,
+        std::string_view message = std::string_view(),
+        ToastVariant variant = ToastVariant::Info,
+        float durationSeconds = 4.0f);
+    void setToastPosition(ToastPosition position);
+    ToastPosition toastPosition() const;
+    std::span<const ToastItem> activeToasts() const;
+    FrameArena& frameArena();
+    Vec2 scrollOffsetFor(uint64_t stableKey) const;
+    void setScrollTargetY(uint64_t stableKey, float y);
+    Rect previousBoundsFor(uint64_t stableKey) const;
+    uint64_t peekWidgetId(std::string_view label) const;
+    void recordLastWidget(uint64_t widgetId, const Rect& bounds, bool hovered);
+    uint64_t lastWidgetId() const;
+    bool wasLastWidgetHovered() const;
+    Rect lastWidgetBounds() const;
 
     ComputedStyle resolveStyle(
         const Style& declared,
@@ -151,7 +258,19 @@ private:
         uint32_t childCounter = 0;
     };
 
+    struct WindowChromeRegion {
+        Rect bounds;
+        WindowHitZone zone = WindowHitZone::Client;
+    };
+
+    const TextLayoutResult& resolveTextLayout(
+        std::string_view utf8Text,
+        const TextStyle& style,
+        float maxWidth);
     void finalizeLayoutAndEmit();
+    void emitToasts();
+    void emitDragGhost();
+    NodeId ensureOverlayRootNode();
     void propagateParentInteractionStates();
     void collectPaintOrder(NodeId id, std::vector<NodeId>& outOrder) const;
     Rect computeSubtreeBounds(NodeId id) const;
@@ -165,17 +284,48 @@ private:
     LayoutEngine _layout;
     MotionEngine _motion;
 
-    std::unordered_map<uint64_t, ScrollRuntimeState> _scrollStates;
-    std::unordered_map<uint64_t, CachedNodeBounds> _previousBounds;
-    std::unordered_map<uint64_t, TextEditState> _textEditStates;
+    FlatMap<uint64_t, ScrollRuntimeState> _scrollStates;
+    FlatMap<uint64_t, CachedNodeBounds> _previousBounds;
+    FlatMap<uint64_t, TextEditState> _textEditStates;
     std::vector<HitOccluder> _previousOccluders;
     std::vector<ContainerStackEntry> _containerStack;
+    std::vector<std::vector<ContainerStackEntry>> _overlaySavedStacks;
+    std::vector<uint64_t> _idScopeStack;
     std::vector<uint64_t> _focusOrder;
     std::vector<uint64_t> _previousFocusOrder;
+    std::vector<uint64_t> _focusTrapOrder;
+    std::vector<uint64_t> _previousFocusTrapOrder;
+    int _focusTrapDepth = 0;
+    NodeId _overlayRootNode = kInvalidNode;
+    FlatMap<uint64_t, PopupRuntimeState> _popupStates;
+    TextLayoutCache _textLayoutCache;
+    FrameArena _frameArena;
+    DragDropState _dragDrop;
+    std::vector<ToastItem> _toasts;
+    ToastPosition _toastPosition = ToastPosition::BottomRight;
+    uint64_t _nextToastId = 1;
+    std::vector<WindowChromeRegion> _windowChromeRegions;
+    std::vector<WindowChromeRegion> _previousWindowChromeRegions;
+    std::vector<NodeId> _scratchRoots;
+    std::vector<NodeId> _scratchPaintOrder;
+    mutable std::vector<NodeId> _scratchOrderedChildren;
+    std::vector<uint64_t> _previousLiveHoveredKeys;
+    std::vector<uint64_t> _currentLiveHoveredKeys;
+    ClipboardCallbacks _clipboard;
+    std::string _fallbackClipboard;
+    FrameMetrics _metrics;
+    bool _textInputFocusedThisFrame = false;
+    bool _previousTextInputFocused = false;
+    bool _uiDevMode = false;
 
     uint64_t _hoveredId = 0;
     uint64_t _activeId = 0;
     uint64_t _focusedId = 0;
+    uint64_t _draggingScrollbarId = 0;
+    float _scrollbarDragOffset = 0.0f;
+    uint64_t _lastWidgetId = 0;
+    Rect _lastWidgetBounds;
+    bool _lastWidgetHovered = false;
     uint32_t _paintOrderCounter = 0;
     uint32_t _topmostOccluderAtMouse = 0;
     bool _focusVisible = false;
@@ -188,6 +338,7 @@ private:
     float _deltaTime = kDefaultFrameDeltaSeconds;
     uint64_t _frameIndex = 0;
     bool _isInsideFrame = false;
+    bool _reducedMotion = false;
 };
 
 Context* currentContext();
@@ -201,4 +352,17 @@ void setVar(std::string_view name, const char* hexColor);
 void setVar(std::string_view name, const Length& lengthValue);
 void setVar(std::string_view name, float pixels);
 void setVar(std::string_view name, int pixels);
+void setUiDevMode(bool enabled);
+bool uiDevMode();
+void pushId(uint64_t id);
+void pushId(std::string_view id);
+void popId();
+bool shortcut(
+    Key key,
+    bool ctrl = false,
+    bool shift = false,
+    bool alt = false,
+    bool allowWhileTyping = false);
+Theme detectSystemTheme();
+bool detectSystemReducedMotion();
 }

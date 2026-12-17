@@ -379,6 +379,19 @@ struct TextStyle {
     bool ellipsis = false;
     int lineClamp = 0;
     bool balance = false;
+    TextDecoration decoration = TextDecoration::None;
+    float underlineOffset = 2.0f;
+    float decorationThickness = 1.0f;
+    TextTransform transform = TextTransform::None;
+    WhiteSpace whiteSpace = WhiteSpace::Normal;
+    bool tabularNums = false;
+    Brush gradientFill = Brush::none();
+};
+
+struct TextLineSpan {
+    float minX = 0.0f;
+    float maxX = 0.0f;
+    float baselineY = 0.0f;
 };
 
 struct PositionedGlyph {
@@ -392,6 +405,7 @@ struct PositionedGlyph {
 
 struct TextLayoutResult {
     std::vector<PositionedGlyph> glyphs;
+    std::vector<TextLineSpan> lines;
     Vec2 measuredSize;
     int lineCount = 0;
     bool wasTruncated = false;

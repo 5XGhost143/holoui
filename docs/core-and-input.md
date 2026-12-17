@@ -12,10 +12,8 @@ Defined in `Core/PlatformCapabilities.h`. Provides `constexpr` compile-time quer
 namespace holo {
 
 struct PlatformCapabilities {
-    static constexpr bool hasOpenGL();
     static constexpr bool hasVulkan();
     static constexpr bool hasD3D11();
-    static constexpr bool hasD3D12();
 };
 
 }
@@ -23,10 +21,8 @@ struct PlatformCapabilities {
 
 | Method | Preprocessor Macro | Linux | Windows |
 | --- | --- | --- | --- |
-| `hasOpenGL()` | `HOLO_HAS_OPENGL` | `true` | `true` |
-| `hasVulkan()` | `HOLO_HAS_VULKAN` | `true` | `true` |
-| `hasD3D11()` | `HOLO_HAS_D3D11` | `false` | `true` |
-| `hasD3D12()` | `HOLO_HAS_D3D12` | `false` | `true` |
+| `hasVulkan()` | `HOLO_HAS_VULKAN` | `true` (when `HOLO_BUILD_ADAPTERS=ON`) | `true` (when `HOLO_BUILD_ADAPTERS=ON`) |
+| `hasD3D11()` | `HOLO_HAS_D3D11` | `false` | `true` (when `HOLO_BUILD_ADAPTERS=ON`) |
 
 Platform macros also defined publicly on `HoloUI`:
 - `HOLO_PLATFORM_WINDOWS` on Windows (`WIN32`).
@@ -390,3 +386,24 @@ public:
 | `wasKeyReleased(key)` | `true` only on the frame `key` transitioned from down to up. |
 | `isShiftDown()` / `isCtrlDown()` / `isAltDown()` | Current modifier states set via `setModifiers(...)`. |
 | `textInput()` | UTF-8 characters typed since the previous frame; cleared automatically at the next `beginFrame`. |
+
+---
+
+## QoL Core APIs: ID Scopes, Shortcuts, Clipboard, Window Chrome & `UiDevMode`
+
+- **ID Scopes & `"##"` Labels**:
+  - `holo::pushId(uint64_t | std::string_view)` / `holo::popId()` isolates widget IDs in loops.
+  - Labels support Dear-ImGui-style `"VisibleText##uniqueSuffix"` syntax.
+- **Global & Scoped Shortcuts**:
+  - `holo::shortcut(Key::K, /*ctrl=*/true, /*shift=*/false, /*alt=*/false, /*allowWhileTyping=*/false)` automatically suppresses unmodified character shortcuts while a `textInput` is focused.
+  - `Key` includes full ASCII `A`–`Z` letter bindings alongside navigation and editing keys.
+- **Clipboard Integration**:
+  - `ui.setClipboardCallbacks({getText, setText})`, `ui.readClipboard()`, `ui.writeClipboard(...)` (with built-in Win32 clipboard defaults via `Win32Platform`).
+- **Custom Titlebar, System Sync & Win32 Chrome (`Win32/Win32Platform.h`)**:
+  - `ui.hitTestWindowChrome(x, y)` / `ui.wantsWindowDrag(x, y)` returns `WindowHitZone` (`Client`, `TitleBarDrag`, `MinimizeButton`, `MaximizeButton`, `CloseButton`) for host `WM_NCHITTEST` routing.
+  - `holo::detectSystemTheme()`, `holo::detectSystemReducedMotion()`, `ui.syncWithSystemSettings()`.
+  - `Win32Platform::applyWindowChrome(hwnd, WindowBackdrop::Mica | Acrylic | Tabbed, darkTitleBar, roundedCorners)`.
+- **Theme Presets (`Style/Theme.h`)**:
+  - `Theme::Dark`, `Theme::Light`, `Theme::HighContrast`, `Theme::Midnight`, `Theme::Nord`.
+- **Developer Mode (`UiDevMode`, Off by Default)**:
+  - `ui.setUiDevMode(bool)` / `holo::setUiDevMode(bool)` (defaults to `false`; must be explicitly enabled by the application programmer). Gates `showInspector()`, `debugMetrics()`, and `devThemeEditor()`.
