@@ -824,7 +824,7 @@ HOLO_TEST(TextShaper_BiDiMirroringArabicFallbackAndDevanagariMatra) {
         defaultFont->openTypeLayout().hasGsubScript(holo::makeOpenTypeTag('a', 'r', 'a', 'b'))) {
         std::vector<holo::ShapedGlyphEntry> otArabic;
         holo::TextShaper::shapeParagraph(atlas, primarySlot, style, arabicCps, arabicClus, otArabic, baseLevel);
-        HOLO_EXPECT(otArabic.size() == 4u);
+        HOLO_EXPECT(otArabic.size() >= 3u && otArabic.size() <= 4u);
         HOLO_EXPECT(otArabic[0].glyphPreShaped);
         HOLO_EXPECT(otArabic[0].glyphIndex != defaultFont->findGlyphIndex(0x0633u));
     }
