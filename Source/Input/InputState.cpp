@@ -1,5 +1,8 @@
 #include "Input/InputState.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace holo {
 void InputState::beginFrame(float mouseX, float mouseY, bool leftMouseDown) {
     _previousMouseDown = _mouseDown;
@@ -42,6 +45,65 @@ void InputState::beginFrame(float mouseX, float mouseY, bool leftMouseDown) {
 
     _textInput.clear();
     _textInput.swap(_pendingTextInput);
+
+    _droppedFiles.clear();
+    _droppedFiles.swap(_pendingDroppedFiles);
+
+    _activeTouches.clear();
+    for (size_t i = 0; i < _pendingTouches.size(); i++) {
+        const TouchPoint& pt = _pendingTouches[i];
+        _activeTouches.push_back(pt);
+    }
+    size_t writeIdx = 0;
+    for (size_t i = 0; i < _pendingTouches.size(); i++) {
+        if (_pendingTouches[i].phase != TouchPhase::Ended &&
+            _pendingTouches[i].phase != TouchPhase::Cancelled) {
+            _pendingTouches[writeIdx] = _pendingTouches[i];
+            _pendingTouches[writeIdx].phase = TouchPhase::Moved;
+            writeIdx += 1u;
+        }
+    }
+    _pendingTouches.resize(writeIdx);
+
+    if (_activeTouches.size() >= 2u) {
+        const Vec2 p0 = _activeTouches[0].position;
+        const Vec2 p1 = _activeTouches[1].position;
+        const float dx = p1.x - p0.x;
+        const float dy = p1.y - p0.y;
+        const float dist = std::sqrt(dx * dx + dy * dy);
+        const Vec2 center((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+        if (!_hasTwoFingerBaseline || _pinchBaselineDistance <= 0.001f) {
+            _hasTwoFingerBaseline = true;
+            _pinchBaselineDistance = dist;
+            _previousPinchScale = 1.0f;
+            _pinchGesture.scale = 1.0f;
+            _pinchGesture.deltaScale = 0.0f;
+        } else {
+            const float nextScale = dist / _pinchBaselineDistance;
+            _pinchGesture.deltaScale = nextScale - _previousPinchScale;
+            _pinchGesture.scale = nextScale;
+            _previousPinchScale = nextScale;
+        }
+        _pinchGesture.active = true;
+        _pinchGesture.center = center;
+        _pinchGesture.distance = dist;
+    } else if (_hasPendingPinchDelta) {
+        _pinchGesture.active = true;
+        _pinchGesture.center = _pendingPinchCenter;
+        _pinchGesture.deltaScale = _pendingPinchDelta;
+        _pinchGesture.scale = std::max(0.05f, _pinchGesture.scale + _pendingPinchDelta);
+        _pinchGesture.distance = 0.0f;
+        _hasTwoFingerBaseline = false;
+    } else {
+        _pinchGesture.active = false;
+        _pinchGesture.deltaScale = 0.0f;
+        _pinchGesture.scale = 1.0f;
+        _pinchGesture.distance = 0.0f;
+        _hasTwoFingerBaseline = false;
+        _previousPinchScale = 1.0f;
+    }
+    _pendingPinchDelta = 0.0f;
+    _hasPendingPinchDelta = false;
 }
 
 void InputState::setMouseButton(MouseButton button, bool isDown) {
@@ -157,5 +219,52 @@ std::string_view InputState::compositionText() const {
 
 int InputState::compositionCursorOffset() const {
     return _compositionCursorOffset;
+}
+
+void InputState::setTouchPoint(uint64_t touchId, float x, float y, TouchPhase phase) {
+    for (TouchPoint& existing : _pendingTouches) {
+        if (existing.id == touchId) {
+            existing.position = Vec2(x, y);
+            existing.phase = phase;
+            return;
+        }
+    }
+    _pendingTouches.push_back(TouchPoint{touchId, Vec2(x, y), phase});
+}
+
+void InputState::addPinchDelta(float deltaScale, float centerX, float centerY) {
+    _pendingPinchDelta += deltaScale;
+    _pendingPinchCenter = Vec2(centerX, centerY);
+    _hasPendingPinchDelta = true;
+}
+
+void InputState::addDroppedFile(std::string_view filePath) {
+    if (!filePath.empty()) {
+        _pendingDroppedFiles.emplace_back(filePath);
+    }
+}
+
+void InputState::addDroppedFiles(std::span<const std::string> filePaths) {
+    for (const std::string& p : filePaths) {
+        if (!p.empty()) {
+            _pendingDroppedFiles.push_back(p);
+        }
+    }
+}
+
+std::span<const TouchPoint> InputState::activeTouches() const {
+    return _activeTouches;
+}
+
+const PinchGestureState& InputState::pinchGesture() const {
+    return _pinchGesture;
+}
+
+std::span<const std::string> InputState::droppedFiles() const {
+    return _droppedFiles;
+}
+
+bool InputState::hasDroppedFiles() const {
+    return !_droppedFiles.empty();
 }
 }

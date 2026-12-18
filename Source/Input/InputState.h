@@ -4,10 +4,33 @@
 #include "Input/Key.h"
 
 #include <array>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace holo {
+enum class TouchPhase : uint8_t {
+    Began = 0,
+    Moved,
+    Ended,
+    Cancelled
+};
+
+struct TouchPoint {
+    uint64_t id = 0;
+    Vec2 position;
+    TouchPhase phase = TouchPhase::Moved;
+};
+
+struct PinchGestureState {
+    bool active = false;
+    Vec2 center;
+    float scale = 1.0f;
+    float deltaScale = 0.0f;
+    float distance = 0.0f;
+};
+
 class InputState {
 public:
     void beginFrame(float mouseX, float mouseY, bool leftMouseDown);
@@ -17,6 +40,10 @@ public:
     void setModifiers(bool shiftDown, bool ctrlDown, bool altDown);
     void addTextInput(std::string_view utf8Text);
     void setCompositionText(std::string_view utf8Preedit, int cursorOffset = -1);
+    void setTouchPoint(uint64_t touchId, float x, float y, TouchPhase phase);
+    void addPinchDelta(float deltaScale, float centerX, float centerY);
+    void addDroppedFile(std::string_view filePath);
+    void addDroppedFiles(std::span<const std::string> filePaths);
 
     Vec2 mousePosition() const;
     Vec2 mouseDelta() const;
@@ -37,6 +64,11 @@ public:
     std::string_view textInput() const;
     std::string_view compositionText() const;
     int compositionCursorOffset() const;
+
+    std::span<const TouchPoint> activeTouches() const;
+    const PinchGestureState& pinchGesture() const;
+    std::span<const std::string> droppedFiles() const;
+    bool hasDroppedFiles() const;
 
 private:
     static constexpr size_t kMouseButtonCount = 3;
@@ -76,5 +108,18 @@ private:
     std::string _pendingTextInput;
     std::string _compositionText;
     int _compositionCursorOffset = -1;
+
+    std::vector<TouchPoint> _activeTouches;
+    std::vector<TouchPoint> _pendingTouches;
+    PinchGestureState _pinchGesture;
+    bool _hasTwoFingerBaseline = false;
+    float _pinchBaselineDistance = 0.0f;
+    float _previousPinchScale = 1.0f;
+    float _pendingPinchDelta = 0.0f;
+    Vec2 _pendingPinchCenter;
+    bool _hasPendingPinchDelta = false;
+
+    std::vector<std::string> _droppedFiles;
+    std::vector<std::string> _pendingDroppedFiles;
 };
 }

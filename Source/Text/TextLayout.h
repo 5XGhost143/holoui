@@ -14,10 +14,15 @@
 namespace holo {
 struct PositionedGlyph {
     uint32_t codepoint = 0;
+    uint32_t clusterByte = 0;
     Rect quad;
     Vec2 uvMin;
     Vec2 uvMax;
+    float originX = 0.0f;
+    float advanceX = 0.0f;
     int lineIndex = 0;
+    uint8_t bidiLevel = 0;
+    bool isMark = false;
     bool hasGeometry = false;
     bool hasOverrideColor = false;
     uint32_t overrideRgba8 = 0xFFFFFFFFu;
@@ -67,6 +72,22 @@ public:
         FontAtlas& atlas,
         std::span<const RichTextSpan> spans,
         float maxWidth = 0.0f);
+    static float caretOffsetForByte(
+        FontAtlas& atlas,
+        std::string_view utf8Line,
+        const TextStyle& style,
+        size_t byteIndex);
+    static size_t hitTestByteIndex(
+        FontAtlas& atlas,
+        std::string_view utf8Line,
+        const TextStyle& style,
+        float localX);
+    static std::vector<std::pair<float, float>> selectionRangesForBytes(
+        FontAtlas& atlas,
+        std::string_view utf8Line,
+        const TextStyle& style,
+        size_t startByte,
+        size_t endByte);
 };
 
 class TextLayoutCache {

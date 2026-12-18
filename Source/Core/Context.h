@@ -187,6 +187,14 @@ public:
     void setModifiers(bool shiftDown, bool ctrlDown, bool altDown);
     void addTextInput(std::string_view utf8Text);
     void setCompositionText(std::string_view utf8Preedit, int cursorOffset = -1);
+    void setTouchPoint(uint64_t touchId, float x, float y, TouchPhase phase);
+    void addPinchDelta(float deltaScale, float centerX, float centerY);
+    void addDroppedFile(std::string_view filePath);
+    void addDroppedFiles(std::span<const std::string> filePaths);
+    std::span<const TouchPoint> activeTouches() const;
+    const PinchGestureState& pinchGesture() const;
+    std::span<const std::string> droppedFiles() const;
+    bool hasDroppedFiles() const;
 
     bool loadFontFromFile(
         std::string_view familyName,
@@ -361,6 +369,19 @@ public:
         std::string_view utf8Text,
         const TextStyle& style = TextStyle(),
         float maxWidth = 0.0f);
+    float caretOffsetForByte(
+        std::string_view utf8Line,
+        const TextStyle& style,
+        size_t byteIndex);
+    size_t hitTestTextByte(
+        std::string_view utf8Line,
+        const TextStyle& style,
+        float localX);
+    std::vector<std::pair<float, float>> selectionSpansForBytes(
+        std::string_view utf8Line,
+        const TextStyle& style,
+        size_t startByte,
+        size_t endByte);
     Vec2 drawText(
         std::string_view utf8Text,
         const Vec2& position,

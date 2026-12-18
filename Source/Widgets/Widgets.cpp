@@ -188,23 +188,7 @@ size_t findCaretByteAtX(
     std::string_view textValue,
     const TextStyle& measureStyle,
     float localTargetX) {
-    if (textValue.empty() || localTargetX <= 0.0f) {
-        return 0;
-    }
-    size_t cursor = 0;
-    size_t bestByte = 0;
-    float prevWidth = 0.0f;
-    while (cursor < textValue.size()) {
-        (void)Utf8::decodeNext(textValue, cursor);
-        const float nextWidth = ctx.measureText(textValue.substr(0, cursor), measureStyle).x;
-        const float midPoint = (prevWidth + nextWidth) * 0.5f;
-        if (localTargetX < midPoint) {
-            return bestByte;
-        }
-        bestByte = cursor;
-        prevWidth = nextWidth;
-    }
-    return textValue.size();
+    return ctx.hitTestTextByte(textValue, measureStyle, localTargetX);
 }
 
 void assignNodeInteraction(
@@ -1201,8 +1185,7 @@ bool textInput(
 
     if (interaction.focused) {
         const size_t safeCaret = std::min(edit.caretByte, value.size());
-        const std::string_view preCaret(value.data(), safeCaret);
-        float caretX = ctx->measureText(preCaret, measureStyle).x;
+        float caretX = ctx->caretOffsetForByte(value, measureStyle, safeCaret);
         if (!imeText.empty()) {
             const int compCur = ctx->input().compositionCursorOffset();
             const size_t compByte = compCur < 0
@@ -1219,8 +1202,11 @@ bool textInput(
         selectionBounds(edit, value, selStart, selEnd);
         if (imeText.empty() && selEnd > selStart) {
             fieldNode.hasTextSelection = true;
-            fieldNode.selectionStartX = ctx->measureText(std::string_view(value.data(), selStart), measureStyle).x;
-            fieldNode.selectionEndX = ctx->measureText(std::string_view(value.data(), selEnd), measureStyle).x;
+            fieldNode.textSelectionSpans = ctx->selectionSpansForBytes(value, measureStyle, selStart, selEnd);
+            if (!fieldNode.textSelectionSpans.empty()) {
+                fieldNode.selectionStartX = fieldNode.textSelectionSpans.front().first;
+                fieldNode.selectionEndX = fieldNode.textSelectionSpans.back().second;
+            }
         }
         fieldNode.overlay = NodeVisualOverlay::Caret;
         fieldNode.caretOffsetX = caretX;
@@ -1511,8 +1497,12 @@ bool textArea(
             }
         }
         const size_t lineCountTotal = static_cast<size_t>(std::count(value.begin(), value.end(), '\n')) + 1u;
-        const std::string_view linePrefix(value.data() + lineStart, edit.caretByte - lineStart);
-        const float caretX = ctx->measureText(linePrefix, measureStyle).x;
+        const size_t lineEndPos = value.find('\n', lineStart);
+        const size_t lineLen = lineEndPos == std::string::npos
+            ? (value.size() - lineStart)
+            : (lineEndPos - lineStart);
+        const std::string_view curLine(value.data() + lineStart, lineLen);
+        const float caretX = ctx->caretOffsetForByte(curLine, measureStyle, edit.caretByte - lineStart);
         const float caretY = static_cast<float>(lineIdx) * lineHeight;
         if (interaction.hasBounds) {
             const float visibleH = std::max(

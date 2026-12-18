@@ -1,5 +1,7 @@
 Build/
 build/
+BuildCore/
+.holo_debug/
 CMakeFiles/
 CMakeCache.txt
 .vs/

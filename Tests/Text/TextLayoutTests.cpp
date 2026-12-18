@@ -843,3 +843,89 @@ HOLO_TEST(TextShaper_BiDiMirroringArabicFallbackAndDevanagariMatra) {
     HOLO_EXPECT(!ts.ligatures);
     HOLO_EXPECT(!ts.kerning);
 }
+
+HOLO_TEST(BiDiCaretHitTestAndSelectionSpans_HandleMixedLtrRtlAndWoff1) {
+    holo::FontAtlas atlas;
+    holo::TextStyle style;
+    style.fontFamily = "fallback";
+    style.fontSize = 16.0f;
+
+    const std::string mixed = "Hi \xD7\xA9\xD7\x9C";
+    const float xStart = holo::TextLayout::caretOffsetForByte(atlas, mixed, style, 0u);
+    const float xRtlLogicalStart = holo::TextLayout::caretOffsetForByte(atlas, mixed, style, 3u);
+    const float xRtlLogicalEnd = holo::TextLayout::caretOffsetForByte(atlas, mixed, style, mixed.size());
+    HOLO_EXPECT_NEAR(xStart, 0.0f, 0.5f);
+    HOLO_EXPECT(xRtlLogicalStart > xRtlLogicalEnd);
+
+    const size_t hitStart = holo::TextLayout::hitTestByteIndex(atlas, mixed, style, 0.0f);
+    HOLO_EXPECT(hitStart == 0u);
+
+    const auto spans = holo::TextLayout::selectionRangesForBytes(atlas, mixed, style, 0u, 2u);
+    HOLO_EXPECT(spans.size() == 1u);
+    HOLO_EXPECT(spans[0].second > spans[0].first);
+
+    const auto mixedSpans = holo::TextLayout::selectionRangesForBytes(atlas, mixed, style, 1u, 5u);
+    HOLO_EXPECT(!mixedSpans.empty());
+
+    const auto readBe16 = [](std::span<const uint8_t> d, size_t off) -> uint16_t {
+        return static_cast<uint16_t>((static_cast<uint16_t>(d[off]) << 8u) | d[off + 1u]);
+    };
+    const auto readBe32 = [](std::span<const uint8_t> d, size_t off) -> uint32_t {
+        return (static_cast<uint32_t>(d[off]) << 24u) |
+            (static_cast<uint32_t>(d[off + 1u]) << 16u) |
+            (static_cast<uint32_t>(d[off + 2u]) << 8u) |
+            static_cast<uint32_t>(d[off + 3u]);
+    };
+
+    const std::span<const uint8_t> ttf = holo::EmbeddedFont::defaultTrueTypeBytes();
+    const uint32_t flavor = readBe32(ttf, 0u);
+    const uint16_t numTables = readBe16(ttf, 4u);
+    std::vector<uint8_t> woff;
+    pushBe32(woff, holo::makeOpenTypeTag('w', 'O', 'F', 'F'));
+    pushBe32(woff, flavor);
+    pushBe32(woff, 0u);
+    pushBe16(woff, numTables);
+    pushBe16(woff, 0u);
+    pushBe32(woff, static_cast<uint32_t>(ttf.size()));
+    pushBe16(woff, 1u);
+    pushBe16(woff, 0u);
+    pushBe32(woff, 0u);
+    pushBe32(woff, 0u);
+    pushBe32(woff, 0u);
+    pushBe32(woff, 0u);
+    pushBe32(woff, 0u);
+
+    const size_t dirStart = woff.size();
+    woff.resize(dirStart + static_cast<size_t>(numTables) * 20u, 0u);
+    for (uint16_t i = 0; i < numTables; i++) {
+        const size_t srcRec = 12u + static_cast<size_t>(i) * 16u;
+        const uint32_t tag = readBe32(ttf, srcRec);
+        const uint32_t checksum = readBe32(ttf, srcRec + 4u);
+        const uint32_t offset = readBe32(ttf, srcRec + 8u);
+        const uint32_t length = readBe32(ttf, srcRec + 12u);
+        const uint32_t dstOff = static_cast<uint32_t>(woff.size());
+        woff.insert(
+            woff.end(),
+            ttf.begin() + static_cast<std::ptrdiff_t>(offset),
+            ttf.begin() + static_cast<std::ptrdiff_t>(offset + length));
+        while ((woff.size() % 4u) != 0u) {
+            woff.push_back(0u);
+        }
+        const size_t dstRec = dirStart + static_cast<size_t>(i) * 20u;
+        auto write32 = [&woff](size_t pos, uint32_t v) {
+            woff[pos] = static_cast<uint8_t>((v >> 24u) & 0xFFu);
+            woff[pos + 1u] = static_cast<uint8_t>((v >> 16u) & 0xFFu);
+            woff[pos + 2u] = static_cast<uint8_t>((v >> 8u) & 0xFFu);
+            woff[pos + 3u] = static_cast<uint8_t>(v & 0xFFu);
+        };
+        write32(dstRec, tag);
+        write32(dstRec + 4u, dstOff);
+        write32(dstRec + 8u, length);
+        write32(dstRec + 12u, length);
+        write32(dstRec + 16u, checksum);
+    }
+
+    holo::TrueTypeFont woffFont;
+    HOLO_EXPECT(woffFont.loadFromMemory(woff));
+    HOLO_EXPECT(woffFont.findGlyphIndex('A') > 0u);
+}

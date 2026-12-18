@@ -65,7 +65,7 @@ Commands batch consecutive primitives sharing clip rect & texture ID:
 
 ## 4. Typography, Custom Fonts & `FontAtlas`
 
-HoloUI parses TrueType/OpenType (`TTF`, `TTC`, `CFF`, and `COLR`/`CPAL` color emoji/icon glyphs) natively without FreeType or HarfBuzz.
+HoloUI parses TrueType/OpenType (`TTF`, `TTC`, `CFF`, `WOFF1` / `wOFF`, and `COLR`/`CPAL` color emoji/icon glyphs) natively without FreeType or HarfBuzz. (`ImageLoader` supports `PNG`, `JPEG`, `BMP`, `TGA`, static & animated `GIF87a`/`GIF89a` via `loadAnimatedFromFile` / `loadAnimatedFromMemory`, and lossless `WebP` `VP8L`.)
 
 ### Loading Fonts on `Context`
 ```cpp
@@ -84,6 +84,7 @@ Free functions `holo::loadFont(...)`, `holo::loadFontFromMemory(...)`, `holo::se
 - `FontAtlas` dynamically shelf-packs rasterized glyph bitmaps into an `R8` atlas (and tracks `_revision` monotonically so backends only re-upload textures when new glyphs appear; any UV rescaling on atlas resize is handled automatically during `TextLayout::build` and `buildRich`).
 - `OpenTypeLayout` & `TextShaper` provide zero-dependency C++20 complex text shaping: OpenType `GSUB` (`isol`/`init`/`medi`/`fina`/`liga`/`clig`/`rlig`/`calt`), `GPOS` (`kern`, `mark`, `mkmk`), `GDEF` mark skipping, UAX #9 BiDi level resolution & line reordering with paired character mirroring, Arabic contextual joining (with Unicode Presentation Forms B fallback), and Devanagari pre-base matra reordering. Controlled via `.ligatures(bool)` and `.kerning(bool)` (default `true`).
 - `TextLayout::build(...)` & `TextLayout::buildRich(...)` support wrapping, `Nowrap`/`Pre`/`PreWrap`, ellipsis truncation, `lineClamp`, `textBalance`, tabular digits, gradient fills, underlines/strikethroughs, and hit bounding boxes for inline `textLink` spans.
+- `TextLayout::caretOffsetForByte(...)`, `TextLayout::hitTestByteIndex(...)`, and `TextLayout::selectionRangesForBytes(...)` provide BiDi-aware caret placement, click-to-byte hit-testing, and disjoint multi-rect selection spans across mixed LTR/RTL text.
 - `TextLayoutCache` caches shaped text layouts keyed by text + style + max width across frames.
 
 ---

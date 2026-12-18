@@ -57,6 +57,35 @@ using ImmGetContextFn = HANDLE(WINAPI*)(HWND);
 using ImmReleaseContextFn = BOOL(WINAPI*)(HWND, HANDLE);
 using ImmGetCompositionStringWFn = LONG(WINAPI*)(HANDLE, DWORD, LPVOID, DWORD);
 using ImmSetCandidateWindowFn = BOOL(WINAPI*)(HANDLE, const HoloCandidateForm*);
+using DragAcceptFilesFn = VOID(WINAPI*)(HWND, BOOL);
+using DragQueryFileWFn = UINT(WINAPI*)(HANDLE, UINT, LPWSTR, UINT);
+using DragFinishFn = VOID(WINAPI*)(HANDLE);
+
+constexpr uint32_t kMsgDropFiles = 0x0233u;
+constexpr uint32_t kMsgPointerUpdate = 0x0245u;
+constexpr uint32_t kMsgPointerDown = 0x0246u;
+constexpr uint32_t kMsgPointerUp = 0x0247u;
+
+struct HoloPointerInfo {
+    DWORD pointerType = 0;
+    UINT32 pointerId = 0;
+    UINT32 frameId = 0;
+    UINT32 pointerFlags = 0;
+    HANDLE sourceDevice = nullptr;
+    HWND hwndTarget = nullptr;
+    POINT ptPixelLocation{};
+    POINT ptHimetricLocation{};
+    POINT ptPixelLocationRaw{};
+    POINT ptHimetricLocationRaw{};
+    DWORD dwTime = 0;
+    UINT32 historyCount = 0;
+    INT32 inputData = 0;
+    DWORD dwKeyStates = 0;
+    UINT64 performanceCount = 0;
+    INT32 buttonChangeType = 0;
+};
+
+using GetPointerInfoFn = BOOL(WINAPI*)(UINT32, HoloPointerInfo*);
 
 int unpackX(int64_t lParam) {
     return static_cast<int>(static_cast<int16_t>(static_cast<uint64_t>(lParam) & 0xFFFFu));
@@ -373,6 +402,14 @@ bool Win32Platform::attachWindowHook(void* nativeWindowHandle, Context* context)
             0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    if (HMODULE shell32 = LoadLibraryW(L"shell32.dll")) {
+        const auto acceptFiles = reinterpret_cast<DragAcceptFilesFn>(
+            reinterpret_cast<void*>(GetProcAddress(shell32, "DragAcceptFiles")));
+        if (acceptFiles != nullptr) {
+            acceptFiles(hwnd, TRUE);
+        }
+        FreeLibrary(shell32);
+    }
     Win32Accessibility::attachWindow(hwnd, *context);
     return true;
 #else
@@ -428,6 +465,60 @@ bool Win32Platform::handleWindowMessage(
     if (message == WM_GETOBJECT) {
         if (Win32Accessibility::handleGetObject(hwnd, wParam, lParam, context, outResult)) {
             return true;
+        }
+    }
+
+    if (message == kMsgDropFiles) {
+        HANDLE hDrop = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(wParam));
+        if (HMODULE shell32 = LoadLibraryW(L"shell32.dll")) {
+            const auto queryFile = reinterpret_cast<DragQueryFileWFn>(
+                reinterpret_cast<void*>(GetProcAddress(shell32, "DragQueryFileW")));
+            const auto dragFinish = reinterpret_cast<DragFinishFn>(
+                reinterpret_cast<void*>(GetProcAddress(shell32, "DragFinish")));
+            if (queryFile != nullptr) {
+                const UINT fileCount = queryFile(hDrop, 0xFFFFFFFFu, nullptr, 0);
+                for (UINT i = 0; i < fileCount; i++) {
+                    const UINT len = queryFile(hDrop, i, nullptr, 0);
+                    if (len == 0) {
+                        continue;
+                    }
+                    std::wstring widePath(static_cast<size_t>(len) + 1u, L'\0');
+                    const UINT written = queryFile(hDrop, i, widePath.data(), len + 1u);
+                    if (written > 0) {
+                        widePath.resize(written);
+                        context.addDroppedFile(utf16ToUtf8(widePath.c_str()));
+                    }
+                }
+            }
+            if (dragFinish != nullptr) {
+                dragFinish(hDrop);
+            }
+            FreeLibrary(shell32);
+        }
+        outResult = 0;
+        return true;
+    }
+
+    if (message == kMsgPointerDown || message == kMsgPointerUpdate || message == kMsgPointerUp) {
+        if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+            const auto getPtrInfo = reinterpret_cast<GetPointerInfoFn>(
+                reinterpret_cast<void*>(GetProcAddress(user32, "GetPointerInfo")));
+            if (getPtrInfo != nullptr) {
+                const UINT32 ptrId = static_cast<UINT32>(wParam & 0xFFFFu);
+                HoloPointerInfo info{};
+                if (getPtrInfo(ptrId, &info) && info.pointerType == 2u) {
+                    POINT pt = info.ptPixelLocation;
+                    ScreenToClient(hwnd, &pt);
+                    const TouchPhase phase = message == kMsgPointerDown
+                        ? TouchPhase::Began
+                        : (message == kMsgPointerUp ? TouchPhase::Ended : TouchPhase::Moved);
+                    context.setTouchPoint(
+                        static_cast<uint64_t>(info.pointerId),
+                        static_cast<float>(pt.x),
+                        static_cast<float>(pt.y),
+                        phase);
+                }
+            }
         }
     }
 

@@ -939,9 +939,14 @@ TextLayoutResult TextLayout::build(
                 for (const ColorLayerGlyph& layer : colorLayers) {
                     PositionedGlyph placed;
                     placed.codepoint = ch.codepoint;
+                    placed.clusterByte = ch.clusterByte;
                     placed.uvMin = layer.glyph.uvMin;
                     placed.uvMax = layer.glyph.uvMax;
+                    placed.originX = originX;
+                    placed.advanceX = cellAdvance;
                     placed.lineIndex = static_cast<int>(lineIdx);
+                    placed.bidiLevel = ch.bidiLevel;
+                    placed.isMark = ch.isMark;
                     placed.hasGeometry = layer.glyph.hasGeometry;
                     placed.hasOverrideColor = true;
                     placed.overrideRgba8 = layer.rgba8;
@@ -955,9 +960,14 @@ TextLayoutResult TextLayout::build(
             } else {
                 PositionedGlyph placed;
                 placed.codepoint = ch.codepoint;
+                placed.clusterByte = ch.clusterByte;
                 placed.uvMin = latestGlyph.uvMin;
                 placed.uvMax = latestGlyph.uvMax;
+                placed.originX = originX;
+                placed.advanceX = cellAdvance;
                 placed.lineIndex = static_cast<int>(lineIdx);
+                placed.bidiLevel = ch.bidiLevel;
+                placed.isMark = ch.isMark;
                 placed.hasGeometry = latestGlyph.hasGeometry;
                 placed.quad = Rect(
                     originX + latestGlyph.bearing.x,
@@ -1279,5 +1289,172 @@ void TextLayoutCache::sweep(uint64_t currentFrame, uint64_t ttlFrames) {
 
 void TextLayoutCache::clear() {
     _cache.clear();
+}
+
+namespace {
+size_t nextUtf8ClusterByte(std::string_view text, size_t startByte) {
+    if (startByte >= text.size()) {
+        return text.size();
+    }
+    size_t cursor = startByte;
+    (void)Utf8::decodeNext(text, cursor);
+    return cursor;
+}
+
+TextStyle makeEditableLineStyle(const TextStyle& base) {
+    TextStyle lineStyle = base;
+    lineStyle.wrap = false;
+    lineStyle.ellipsis = false;
+    lineStyle.lineClamp = 0;
+    lineStyle.balance = false;
+    lineStyle.align = TextAlign::Left;
+    lineStyle.whiteSpace = WhiteSpace::Pre;
+    return lineStyle;
+}
+
+std::vector<const PositionedGlyph*> collectVisualLineGlyphs(const TextLayoutResult& layout) {
+    std::vector<const PositionedGlyph*> out;
+    out.reserve(layout.glyphs.size());
+    for (const PositionedGlyph& g : layout.glyphs) {
+        if (g.isMark || g.lineIndex != 0) {
+            continue;
+        }
+        if (!out.empty() && out.back()->clusterByte == g.clusterByte &&
+            std::fabs(out.back()->originX - g.originX) < 0.01f) {
+            continue;
+        }
+        out.push_back(&g);
+    }
+    std::sort(out.begin(), out.end(), [](const PositionedGlyph* a, const PositionedGlyph* b) {
+        return a->originX < b->originX;
+    });
+    return out;
+}
+}
+
+float TextLayout::caretOffsetForByte(
+    FontAtlas& atlas,
+    std::string_view utf8Line,
+    const TextStyle& style,
+    size_t byteIndex) {
+    if (utf8Line.empty() || style.fontSize <= 0.0f) {
+        return 0.0f;
+    }
+    const TextStyle lineStyle = makeEditableLineStyle(style);
+    const TextLayoutResult layout = build(atlas, utf8Line, lineStyle, 0.0f);
+    const std::vector<const PositionedGlyph*> glyphs = collectVisualLineGlyphs(layout);
+    if (glyphs.empty()) {
+        return 0.0f;
+    }
+
+    const size_t clampedByte = std::min(byteIndex, utf8Line.size());
+    for (const PositionedGlyph* g : glyphs) {
+        if (g->clusterByte == clampedByte) {
+            const bool isRtl = (g->bidiLevel % 2u) == 1u;
+            return isRtl ? (g->originX + g->advanceX) : g->originX;
+        }
+    }
+
+    const PositionedGlyph* maxClusterGlyph = glyphs.front();
+    for (const PositionedGlyph* g : glyphs) {
+        if (g->clusterByte > maxClusterGlyph->clusterByte) {
+            maxClusterGlyph = g;
+        }
+    }
+    if (clampedByte >= utf8Line.size()) {
+        const bool isRtl = (maxClusterGlyph->bidiLevel % 2u) == 1u;
+        return isRtl ? maxClusterGlyph->originX : (maxClusterGlyph->originX + maxClusterGlyph->advanceX);
+    }
+
+    const PositionedGlyph* owner = nullptr;
+    for (const PositionedGlyph* g : glyphs) {
+        if (g->clusterByte <= clampedByte &&
+            (owner == nullptr || g->clusterByte > owner->clusterByte)) {
+            owner = g;
+        }
+    }
+    if (owner != nullptr) {
+        const bool isRtl = (owner->bidiLevel % 2u) == 1u;
+        return isRtl ? owner->originX : (owner->originX + owner->advanceX);
+    }
+    return layout.measuredSize.x;
+}
+
+size_t TextLayout::hitTestByteIndex(
+    FontAtlas& atlas,
+    std::string_view utf8Line,
+    const TextStyle& style,
+    float localX) {
+    if (utf8Line.empty() || style.fontSize <= 0.0f) {
+        return 0u;
+    }
+    const TextStyle lineStyle = makeEditableLineStyle(style);
+    const TextLayoutResult layout = build(atlas, utf8Line, lineStyle, 0.0f);
+    const std::vector<const PositionedGlyph*> glyphs = collectVisualLineGlyphs(layout);
+    if (glyphs.empty()) {
+        return 0u;
+    }
+
+    const PositionedGlyph* first = glyphs.front();
+    if (localX <= first->originX) {
+        const bool isRtl = (first->bidiLevel % 2u) == 1u;
+        return isRtl ? nextUtf8ClusterByte(utf8Line, first->clusterByte) : first->clusterByte;
+    }
+    const PositionedGlyph* last = glyphs.back();
+    if (localX >= last->originX + last->advanceX) {
+        const bool isRtl = (last->bidiLevel % 2u) == 1u;
+        return isRtl ? last->clusterByte : nextUtf8ClusterByte(utf8Line, last->clusterByte);
+    }
+
+    for (const PositionedGlyph* g : glyphs) {
+        const float right = g->originX + g->advanceX;
+        if (localX <= right) {
+            const float mid = g->originX + g->advanceX * 0.5f;
+            const bool isRtl = (g->bidiLevel % 2u) == 1u;
+            if (isRtl) {
+                return localX >= mid ? g->clusterByte : nextUtf8ClusterByte(utf8Line, g->clusterByte);
+            }
+            return localX < mid ? g->clusterByte : nextUtf8ClusterByte(utf8Line, g->clusterByte);
+        }
+    }
+    return utf8Line.size();
+}
+
+std::vector<std::pair<float, float>> TextLayout::selectionRangesForBytes(
+    FontAtlas& atlas,
+    std::string_view utf8Line,
+    const TextStyle& style,
+    size_t startByte,
+    size_t endByte) {
+    std::vector<std::pair<float, float>> ranges;
+    const size_t lo = std::min(startByte, endByte);
+    const size_t hi = std::max(startByte, endByte);
+    if (utf8Line.empty() || lo >= hi || style.fontSize <= 0.0f) {
+        return ranges;
+    }
+
+    const TextStyle lineStyle = makeEditableLineStyle(style);
+    const TextLayoutResult layout = build(atlas, utf8Line, lineStyle, 0.0f);
+    const std::vector<const PositionedGlyph*> glyphs = collectVisualLineGlyphs(layout);
+    for (const PositionedGlyph* g : glyphs) {
+        if (g->clusterByte >= lo && g->clusterByte < hi && g->advanceX > 0.0f) {
+            ranges.emplace_back(g->originX, g->originX + g->advanceX);
+        }
+    }
+    if (ranges.size() <= 1u) {
+        return ranges;
+    }
+
+    std::vector<std::pair<float, float>> merged;
+    merged.reserve(ranges.size());
+    merged.push_back(ranges.front());
+    for (size_t i = 1u; i < ranges.size(); i++) {
+        if (ranges[i].first <= merged.back().second + 0.5f) {
+            merged.back().second = std::max(merged.back().second, ranges[i].second);
+        } else {
+            merged.push_back(ranges[i]);
+        }
+    }
+    return merged;
 }
 }

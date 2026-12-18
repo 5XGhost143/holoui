@@ -455,6 +455,40 @@ void Context::setCompositionText(std::string_view utf8Preedit, int cursorOffset)
     _input.setCompositionText(utf8Preedit, cursorOffset);
 }
 
+void Context::setTouchPoint(uint64_t touchId, float x, float y, TouchPhase phase) {
+    const float invScale = _effectiveScale > 0.0f ? (1.0f / _effectiveScale) : 1.0f;
+    _input.setTouchPoint(touchId, x * invScale, y * invScale, phase);
+}
+
+void Context::addPinchDelta(float deltaScale, float centerX, float centerY) {
+    const float invScale = _effectiveScale > 0.0f ? (1.0f / _effectiveScale) : 1.0f;
+    _input.addPinchDelta(deltaScale, centerX * invScale, centerY * invScale);
+}
+
+void Context::addDroppedFile(std::string_view filePath) {
+    _input.addDroppedFile(filePath);
+}
+
+void Context::addDroppedFiles(std::span<const std::string> filePaths) {
+    _input.addDroppedFiles(filePaths);
+}
+
+std::span<const TouchPoint> Context::activeTouches() const {
+    return _input.activeTouches();
+}
+
+const PinchGestureState& Context::pinchGesture() const {
+    return _input.pinchGesture();
+}
+
+std::span<const std::string> Context::droppedFiles() const {
+    return _input.droppedFiles();
+}
+
+bool Context::hasDroppedFiles() const {
+    return _input.hasDroppedFiles();
+}
+
 bool Context::loadFontFromFile(
     std::string_view familyName,
     std::string_view filePath,
@@ -1725,6 +1759,28 @@ Vec2 Context::measureText(std::string_view utf8Text, const TextStyle& style, flo
     return resolveTextLayout(utf8Text, style, maxWidth).measuredSize;
 }
 
+float Context::caretOffsetForByte(
+    std::string_view utf8Line,
+    const TextStyle& style,
+    size_t byteIndex) {
+    return TextLayout::caretOffsetForByte(_fontAtlas, utf8Line, style, byteIndex);
+}
+
+size_t Context::hitTestTextByte(
+    std::string_view utf8Line,
+    const TextStyle& style,
+    float localX) {
+    return TextLayout::hitTestByteIndex(_fontAtlas, utf8Line, style, localX);
+}
+
+std::vector<std::pair<float, float>> Context::selectionSpansForBytes(
+    std::string_view utf8Line,
+    const TextStyle& style,
+    size_t startByte,
+    size_t endByte) {
+    return TextLayout::selectionRangesForBytes(_fontAtlas, utf8Line, style, startByte, endByte);
+}
+
 Vec2 Context::drawText(
     std::string_view utf8Text,
     const Vec2& position,
@@ -2706,26 +2762,43 @@ void Context::emitLayoutNode(NodeId id) {
         }
 
         if (current.hasTextSelection && !current.textContent.empty()) {
-            const float selLeft = std::max(
-                current.contentBox.x,
-                current.contentBox.x +
-                    std::min(current.selectionStartX, current.selectionEndX) -
-                    current.scrollOffset.x);
-            const float selRight = std::min(
-                current.contentBox.right(),
-                current.contentBox.x +
-                    std::max(current.selectionStartX, current.selectionEndX) -
-                    current.scrollOffset.x);
-            if (selRight > selLeft) {
-                const float selH = std::max(kMinCaretHeight, current.computed.fontSize * kCaretHeightScale);
-                const float selY = current.contentBox.y +
-                    std::max(0.0f, (current.contentBox.height - selH) * 0.5f);
-                const Color selCol = rare->selectionColor.value_or(
-                    Color(0.29f, 0.55f, 1.0f, 0.35f));
-                _drawList.addFilledRect(
-                    Rect(selLeft, selY, selRight - selLeft, selH),
-                    selCol.withOpacity(localOpacity),
-                    CornerRadii(2.0f));
+            const float selH = std::max(kMinCaretHeight, current.computed.fontSize * kCaretHeightScale);
+            const float selY = current.contentBox.y +
+                std::max(0.0f, (current.contentBox.height - selH) * 0.5f);
+            const Color selCol = rare->selectionColor.value_or(
+                Color(0.29f, 0.55f, 1.0f, 0.35f));
+            if (!current.textSelectionSpans.empty()) {
+                for (const auto& [spanStart, spanEnd] : current.textSelectionSpans) {
+                    const float selLeft = std::max(
+                        current.contentBox.x,
+                        current.contentBox.x + std::min(spanStart, spanEnd) - current.scrollOffset.x);
+                    const float selRight = std::min(
+                        current.contentBox.right(),
+                        current.contentBox.x + std::max(spanStart, spanEnd) - current.scrollOffset.x);
+                    if (selRight > selLeft) {
+                        _drawList.addFilledRect(
+                            Rect(selLeft, selY, selRight - selLeft, selH),
+                            selCol.withOpacity(localOpacity),
+                            CornerRadii(2.0f));
+                    }
+                }
+            } else {
+                const float selLeft = std::max(
+                    current.contentBox.x,
+                    current.contentBox.x +
+                        std::min(current.selectionStartX, current.selectionEndX) -
+                        current.scrollOffset.x);
+                const float selRight = std::min(
+                    current.contentBox.right(),
+                    current.contentBox.x +
+                        std::max(current.selectionStartX, current.selectionEndX) -
+                        current.scrollOffset.x);
+                if (selRight > selLeft) {
+                    _drawList.addFilledRect(
+                        Rect(selLeft, selY, selRight - selLeft, selH),
+                        selCol.withOpacity(localOpacity),
+                        CornerRadii(2.0f));
+                }
             }
         }
 

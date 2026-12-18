@@ -79,6 +79,9 @@ Call event setters between frames (for example inside your Win32 `WndProc`, GLFW
 - `void setModifiers(bool shiftDown, bool ctrlDown, bool altDown)`
 - `void addTextInput(std::string_view utf8Text)` (accumulates UTF-8 character input for focused text widgets)
 - `void setCompositionText(std::string_view utf8Preedit, int cursorOffset = -1)` (IME composition underline / preedit text)
+- `void setTouchPoint(uint64_t touchId, float x, float y, TouchPhase phase)` (multi-touch contacts; automatic 2-finger pinch tracking; auto-wired from Win32 `WM_POINTER*`)
+- `void addPinchDelta(float deltaScale, float centerX, float centerY)` (explicit trackpad/OS pinch gesture delta)
+- `void addDroppedFile(std::string_view filePath)` / `addDroppedFiles(...)` (per-frame OS file drops; auto-wired from Win32 `WM_DROPFILES`)
 
 ### Keyboard Shortcut Helper
 
@@ -97,6 +100,7 @@ By default, `shortcut()` suppresses single-key triggers while a text input is fo
 - `isKeyDown(key)`, `wasKeyPressed(key)`, `wasKeyReleased(key)`
 - `isShiftDown()`, `isCtrlDown()`, `isAltDown()`
 - `textInput()`, `compositionText()`, `compositionCursorOffset()`
+- `activeTouches()`, `pinchGesture()`, `droppedFiles()`, `hasDroppedFiles()`
 
 ---
 

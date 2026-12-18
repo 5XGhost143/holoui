@@ -1,5 +1,7 @@
 #include "Text/TrueTypeFont.h"
 
+#include "Drawing/ImageLoader.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -189,6 +191,93 @@ bool TrueTypeFont::loadFromMemory(std::span<const uint8_t> data) {
     _data.assign(data.begin(), data.end());
     if (_data.size() < kSfntHeaderSize) {
         return false;
+    }
+
+    if (_data.size() >= 44u && readU32(_data, 0) == makeTag('w', 'O', 'F', 'F')) {
+        const uint32_t flavor = readU32(_data, 4);
+        const uint16_t numWoffTables = readU16(_data, 12);
+        const uint32_t totalSfntSize = readU32(_data, 16);
+        constexpr size_t kWoffHeaderSize = 44u;
+        constexpr size_t kWoffDirEntrySize = 20u;
+        if (numWoffTables == 0 ||
+            totalSfntSize < kSfntHeaderSize ||
+            totalSfntSize > 64u * 1024u * 1024u ||
+            kWoffHeaderSize + static_cast<size_t>(numWoffTables) * kWoffDirEntrySize > _data.size()) {
+            return false;
+        }
+        std::vector<uint8_t> sfnt;
+        sfnt.reserve(totalSfntSize);
+        auto pushBe16 = [&sfnt](uint16_t v) {
+            sfnt.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+            sfnt.push_back(static_cast<uint8_t>(v & 0xFFu));
+        };
+        auto pushBe32 = [&sfnt](uint32_t v) {
+            sfnt.push_back(static_cast<uint8_t>((v >> 24u) & 0xFFu));
+            sfnt.push_back(static_cast<uint8_t>((v >> 16u) & 0xFFu));
+            sfnt.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+            sfnt.push_back(static_cast<uint8_t>(v & 0xFFu));
+        };
+        pushBe32(flavor);
+        pushBe16(numWoffTables);
+        uint16_t maxPow2 = 1u;
+        uint16_t entrySelector = 0u;
+        while ((maxPow2 << 1u) <= numWoffTables) {
+            maxPow2 = static_cast<uint16_t>(maxPow2 << 1u);
+            entrySelector = static_cast<uint16_t>(entrySelector + 1u);
+        }
+        const uint16_t searchRange = static_cast<uint16_t>(maxPow2 * 16u);
+        const uint16_t rangeShift = static_cast<uint16_t>(numWoffTables * 16u - searchRange);
+        pushBe16(searchRange);
+        pushBe16(entrySelector);
+        pushBe16(rangeShift);
+
+        const size_t tableBodyStart = kSfntHeaderSize + static_cast<size_t>(numWoffTables) * kTableRecordSize;
+        sfnt.resize(tableBodyStart, 0u);
+        for (uint16_t i = 0; i < numWoffTables; i++) {
+            const size_t entryOff = kWoffHeaderSize + static_cast<size_t>(i) * kWoffDirEntrySize;
+            const uint32_t tag = readU32(_data, entryOff);
+            const uint32_t offset = readU32(_data, entryOff + 4u);
+            const uint32_t compLen = readU32(_data, entryOff + 8u);
+            const uint32_t origLen = readU32(_data, entryOff + 12u);
+            const uint32_t checksum = readU32(_data, entryOff + 16u);
+            if (static_cast<size_t>(offset) + compLen > _data.size() || origLen > 64u * 1024u * 1024u) {
+                return false;
+            }
+            const uint32_t sfntTableOff = static_cast<uint32_t>(sfnt.size());
+            if (compLen < origLen) {
+                std::vector<uint8_t> inflated;
+                if (!ImageLoader::inflateZlib(
+                        std::span<const uint8_t>(_data.data() + offset, compLen),
+                        inflated) ||
+                    inflated.size() != origLen) {
+                    return false;
+                }
+                sfnt.insert(sfnt.end(), inflated.begin(), inflated.end());
+            } else {
+                if (compLen != origLen) {
+                    return false;
+                }
+                sfnt.insert(
+                    sfnt.end(),
+                    _data.begin() + static_cast<std::ptrdiff_t>(offset),
+                    _data.begin() + static_cast<std::ptrdiff_t>(offset + origLen));
+            }
+            while ((sfnt.size() % 4u) != 0u) {
+                sfnt.push_back(0u);
+            }
+            const size_t recOff = kSfntHeaderSize + static_cast<size_t>(i) * kTableRecordSize;
+            auto writeBe32 = [&sfnt](size_t pos, uint32_t v) {
+                sfnt[pos] = static_cast<uint8_t>((v >> 24u) & 0xFFu);
+                sfnt[pos + 1u] = static_cast<uint8_t>((v >> 16u) & 0xFFu);
+                sfnt[pos + 2u] = static_cast<uint8_t>((v >> 8u) & 0xFFu);
+                sfnt[pos + 3u] = static_cast<uint8_t>(v & 0xFFu);
+            };
+            writeBe32(recOff, tag);
+            writeBe32(recOff + 4u, checksum);
+            writeBe32(recOff + 8u, sfntTableOff);
+            writeBe32(recOff + 12u, origLen);
+        }
+        _data.swap(sfnt);
     }
 
     size_t directoryOffset = 0;

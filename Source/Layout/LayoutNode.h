@@ -77,6 +77,7 @@ struct LayoutNode {
     bool hasExplicitCaretY = false;
     float selectionStartX = 0.0f;
     float selectionEndX = 0.0f;
+    std::vector<std::pair<float, float>> textSelectionSpans;
     bool hasTextSelection = false;
     float imeStartX = 0.0f;
     float imeEndX = 0.0f;

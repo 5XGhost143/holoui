@@ -15,12 +15,15 @@ uint16_t readLe16(std::span<const uint8_t> d, size_t off) {
     return static_cast<uint16_t>(d[off]) | (static_cast<uint16_t>(d[off + 1]) << 8u);
 }
 
-int32_t readLeS32(std::span<const uint8_t> d, size_t off) {
-    const uint32_t v = static_cast<uint32_t>(d[off]) |
+uint32_t readLe32(std::span<const uint8_t> d, size_t off) {
+    return static_cast<uint32_t>(d[off]) |
         (static_cast<uint32_t>(d[off + 1]) << 8u) |
         (static_cast<uint32_t>(d[off + 2]) << 16u) |
         (static_cast<uint32_t>(d[off + 3]) << 24u);
-    return static_cast<int32_t>(v);
+}
+
+int32_t readLeS32(std::span<const uint8_t> d, size_t off) {
+    return static_cast<int32_t>(readLe32(d, off));
 }
 
 uint16_t readBe16(std::span<const uint8_t> d, size_t off) {
@@ -142,7 +145,7 @@ struct DeflateBitReader {
     }
 };
 
-bool inflateZlib(std::span<const uint8_t> zlibBytes, std::vector<uint8_t>& outRaw) {
+bool inflateZlibInternal(std::span<const uint8_t> zlibBytes, std::vector<uint8_t>& outRaw) {
     if (zlibBytes.size() < 6) {
         return false;
     }
@@ -436,7 +439,7 @@ DecodedImage decodePng(std::span<const uint8_t> bytes) {
     }
 
     std::vector<uint8_t> raw;
-    if (!inflateZlib(idat, raw)) {
+    if (!inflateZlibInternal(idat, raw)) {
         return out;
     }
 
@@ -1118,6 +1121,957 @@ DecodedImage decodeJpeg(std::span<const uint8_t> bytes) {
     }
     return out;
 }
+bool readGifSubBlocks(std::span<const uint8_t> bytes, size_t& pos, std::vector<uint8_t>& outData) {
+    outData.clear();
+    while (pos < bytes.size()) {
+        const uint8_t blockSize = bytes[pos++];
+        if (blockSize == 0u) {
+            return true;
+        }
+        if (pos + blockSize > bytes.size()) {
+            return false;
+        }
+        outData.insert(
+            outData.end(),
+            bytes.begin() + static_cast<std::ptrdiff_t>(pos),
+            bytes.begin() + static_cast<std::ptrdiff_t>(pos + blockSize));
+        pos += blockSize;
+    }
+    return false;
+}
+
+bool decodeGifLzw(
+    std::span<const uint8_t> lzwData,
+    uint8_t minCodeSize,
+    size_t expectedPixels,
+    std::vector<uint8_t>& outIndices) {
+    if (minCodeSize < 2u || minCodeSize > 8u) {
+        return false;
+    }
+    const uint32_t clearCode = 1u << minCodeSize;
+    const uint32_t eoiCode = clearCode + 1u;
+    uint32_t codeSize = static_cast<uint32_t>(minCodeSize) + 1u;
+    uint32_t nextCode = eoiCode + 1u;
+
+    std::array<uint16_t, 4096> prefix{};
+    std::array<uint8_t, 4096> suffix{};
+    std::vector<uint8_t> stack;
+    stack.reserve(4096);
+    outIndices.clear();
+    outIndices.reserve(expectedPixels);
+
+    uint64_t bitBuf = 0;
+    int bitCount = 0;
+    size_t bytePos = 0;
+    auto readCode = [&](uint32_t& outCode) -> bool {
+        while (bitCount < static_cast<int>(codeSize) && bytePos < lzwData.size()) {
+            bitBuf |= static_cast<uint64_t>(lzwData[bytePos++]) << bitCount;
+            bitCount += 8;
+        }
+        if (bitCount < static_cast<int>(codeSize)) {
+            return false;
+        }
+        const uint32_t mask = (1u << codeSize) - 1u;
+        outCode = static_cast<uint32_t>(bitBuf & mask);
+        bitBuf >>= codeSize;
+        bitCount -= static_cast<int>(codeSize);
+        return true;
+    };
+
+    uint32_t prevCode = 0xFFFFFFFFu;
+    uint8_t firstByte = 0u;
+    uint32_t code = 0u;
+    while (readCode(code)) {
+        if (code == clearCode) {
+            codeSize = static_cast<uint32_t>(minCodeSize) + 1u;
+            nextCode = eoiCode + 1u;
+            prevCode = 0xFFFFFFFFu;
+            continue;
+        }
+        if (code == eoiCode) {
+            break;
+        }
+
+        if (prevCode == 0xFFFFFFFFu) {
+            if (code >= clearCode) {
+                return false;
+            }
+            firstByte = static_cast<uint8_t>(code);
+            if (outIndices.size() < expectedPixels) {
+                outIndices.push_back(firstByte);
+            }
+            prevCode = code;
+            continue;
+        }
+
+        uint32_t cur = code;
+        stack.clear();
+        if (cur == nextCode) {
+            stack.push_back(firstByte);
+            cur = prevCode;
+        } else if (cur > nextCode) {
+            return false;
+        }
+        while (cur >= clearCode) {
+            if (cur >= 4096u || stack.size() >= 4096u) {
+                return false;
+            }
+            stack.push_back(suffix[cur]);
+            cur = prefix[cur];
+        }
+        firstByte = static_cast<uint8_t>(cur);
+        stack.push_back(firstByte);
+        for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+            if (outIndices.size() < expectedPixels) {
+                outIndices.push_back(*it);
+            }
+        }
+        if (nextCode < 4096u) {
+            prefix[nextCode] = static_cast<uint16_t>(prevCode);
+            suffix[nextCode] = firstByte;
+            nextCode += 1u;
+            if (nextCode == (1u << codeSize) && codeSize < 12u) {
+                codeSize += 1u;
+            }
+        }
+        prevCode = code;
+    }
+    return !outIndices.empty();
+}
+
+AnimatedImage decodeAnimatedGif(std::span<const uint8_t> bytes) {
+    AnimatedImage anim;
+    if (bytes.size() < 13u) {
+        return anim;
+    }
+    const bool is87a = std::memcmp(bytes.data(), "GIF87a", 6) == 0;
+    const bool is89a = std::memcmp(bytes.data(), "GIF89a", 6) == 0;
+    if (!is87a && !is89a) {
+        return anim;
+    }
+    const int canvasW = static_cast<int>(readLe16(bytes, 6));
+    const int canvasH = static_cast<int>(readLe16(bytes, 8));
+    if (canvasW <= 0 || canvasH <= 0 ||
+        static_cast<uint32_t>(canvasW) > kMaxImageDimension ||
+        static_cast<uint32_t>(canvasH) > kMaxImageDimension) {
+        return anim;
+    }
+    const uint8_t gctPacked = bytes[10];
+    size_t pos = 13u;
+    std::vector<uint8_t> globalPalette;
+    if ((gctPacked & 0x80u) != 0u) {
+        const size_t entryCount = size_t{1} << ((gctPacked & 0x07u) + 1u);
+        if (pos + entryCount * 3u > bytes.size()) {
+            return anim;
+        }
+        globalPalette.assign(
+            bytes.begin() + static_cast<std::ptrdiff_t>(pos),
+            bytes.begin() + static_cast<std::ptrdiff_t>(pos + entryCount * 3u));
+        pos += entryCount * 3u;
+    }
+
+    anim.width = canvasW;
+    anim.height = canvasH;
+    std::vector<uint8_t> canvas(static_cast<size_t>(canvasW) * static_cast<size_t>(canvasH) * 4u, 0u);
+    std::vector<uint8_t> prevCanvas = canvas;
+    std::vector<uint8_t> subData;
+    std::vector<uint8_t> indices;
+
+    bool hasTransparency = false;
+    uint8_t transIndex = 0u;
+    int delayMs = 100;
+    uint8_t disposal = 0u;
+
+    while (pos < bytes.size()) {
+        const uint8_t introducer = bytes[pos++];
+        if (introducer == 0x3Bu) {
+            break;
+        }
+        if (introducer == 0x21u) {
+            if (pos >= bytes.size()) {
+                break;
+            }
+            const uint8_t label = bytes[pos++];
+            if (label == 0xF9u) {
+                if (pos + 6u > bytes.size()) {
+                    break;
+                }
+                const uint8_t sz = bytes[pos++];
+                if (sz == 4u) {
+                    const uint8_t gcePacked = bytes[pos];
+                    disposal = static_cast<uint8_t>((gcePacked >> 2u) & 0x07u);
+                    hasTransparency = (gcePacked & 0x01u) != 0u;
+                    const int centiSec = static_cast<int>(readLe16(bytes, pos + 1u));
+                    delayMs = centiSec > 0 ? centiSec * 10 : 100;
+                    transIndex = bytes[pos + 3u];
+                }
+                pos += sz;
+                if (pos < bytes.size() && bytes[pos] == 0u) {
+                    pos += 1u;
+                }
+            } else if (label == 0xFFu) {
+                if (pos >= bytes.size()) {
+                    break;
+                }
+                const uint8_t appSize = bytes[pos++];
+                const bool isNetscape = appSize == 11u && pos + 11u <= bytes.size() &&
+                    (std::memcmp(bytes.data() + pos, "NETSCAPE2.0", 11) == 0 ||
+                        std::memcmp(bytes.data() + pos, "ANIMEXTS1.0", 11) == 0);
+                pos += appSize;
+                if (pos > bytes.size()) {
+                    break;
+                }
+                if (readGifSubBlocks(bytes, pos, subData) && isNetscape && subData.size() >= 3u) {
+                    anim.loopCount = static_cast<int>(readLe16(subData, 1u));
+                }
+            } else {
+                if (!readGifSubBlocks(bytes, pos, subData)) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if (introducer != 0x2Cu) {
+            break;
+        }
+        if (pos + 9u > bytes.size()) {
+            break;
+        }
+        const int left = static_cast<int>(readLe16(bytes, pos));
+        const int top = static_cast<int>(readLe16(bytes, pos + 2u));
+        const int frameW = static_cast<int>(readLe16(bytes, pos + 4u));
+        const int frameH = static_cast<int>(readLe16(bytes, pos + 6u));
+        const uint8_t imgPacked = bytes[pos + 8u];
+        pos += 9u;
+
+        std::vector<uint8_t> localPalette;
+        const std::vector<uint8_t>* activePalette = &globalPalette;
+        if ((imgPacked & 0x80u) != 0u) {
+            const size_t entryCount = size_t{1} << ((imgPacked & 0x07u) + 1u);
+            if (pos + entryCount * 3u > bytes.size()) {
+                break;
+            }
+            localPalette.assign(
+                bytes.begin() + static_cast<std::ptrdiff_t>(pos),
+                bytes.begin() + static_cast<std::ptrdiff_t>(pos + entryCount * 3u));
+            activePalette = &localPalette;
+            pos += entryCount * 3u;
+        }
+        if (pos >= bytes.size()) {
+            break;
+        }
+        const uint8_t minCodeSize = bytes[pos++];
+        if (!readGifSubBlocks(bytes, pos, subData)) {
+            break;
+        }
+        const size_t framePixels = static_cast<size_t>(frameW) * static_cast<size_t>(frameH);
+        if (frameW <= 0 || frameH <= 0 || !decodeGifLzw(subData, minCodeSize, framePixels, indices)) {
+            break;
+        }
+
+        if (disposal == 3u) {
+            prevCanvas = canvas;
+        }
+        const bool interlaced = (imgPacked & 0x40u) != 0u;
+        const size_t palEntries = activePalette->size() / 3u;
+        auto writeRow = [&](int srcRow, int dstLocalY) {
+            const int dstY = top + dstLocalY;
+            if (dstY < 0 || dstY >= canvasH) {
+                return;
+            }
+            for (int x = 0; x < frameW; x++) {
+                const int dstX = left + x;
+                if (dstX < 0 || dstX >= canvasW) {
+                    continue;
+                }
+                const size_t idxPos = static_cast<size_t>(srcRow) * static_cast<size_t>(frameW) +
+                    static_cast<size_t>(x);
+                if (idxPos >= indices.size()) {
+                    continue;
+                }
+                const uint8_t colorIdx = indices[idxPos];
+                if (hasTransparency && colorIdx == transIndex) {
+                    continue;
+                }
+                if (colorIdx >= palEntries) {
+                    continue;
+                }
+                const size_t outOff = (static_cast<size_t>(dstY) * static_cast<size_t>(canvasW) +
+                    static_cast<size_t>(dstX)) * 4u;
+                canvas[outOff] = (*activePalette)[static_cast<size_t>(colorIdx) * 3u];
+                canvas[outOff + 1u] = (*activePalette)[static_cast<size_t>(colorIdx) * 3u + 1u];
+                canvas[outOff + 2u] = (*activePalette)[static_cast<size_t>(colorIdx) * 3u + 2u];
+                canvas[outOff + 3u] = 255u;
+            }
+        };
+
+        if (interlaced) {
+            constexpr std::array<int, 4> kPassStart = {0, 4, 2, 1};
+            constexpr std::array<int, 4> kPassStep = {8, 8, 4, 2};
+            int srcRow = 0;
+            for (int p = 0; p < 4; p++) {
+                for (int y = kPassStart[p]; y < frameH && srcRow < frameH; y += kPassStep[p]) {
+                    writeRow(srcRow++, y);
+                }
+            }
+        } else {
+            for (int y = 0; y < frameH; y++) {
+                writeRow(y, y);
+            }
+        }
+
+        AnimatedImageFrame frame;
+        frame.image.width = canvasW;
+        frame.image.height = canvasH;
+        frame.image.pixelsRgba8 = canvas;
+        frame.delayMs = delayMs;
+        anim.frames.push_back(std::move(frame));
+
+        if (disposal == 2u) {
+            for (int y = 0; y < frameH; y++) {
+                const int dstY = top + y;
+                if (dstY < 0 || dstY >= canvasH) {
+                    continue;
+                }
+                for (int x = 0; x < frameW; x++) {
+                    const int dstX = left + x;
+                    if (dstX < 0 || dstX >= canvasW) {
+                        continue;
+                    }
+                    const size_t outOff = (static_cast<size_t>(dstY) * static_cast<size_t>(canvasW) +
+                        static_cast<size_t>(dstX)) * 4u;
+                    canvas[outOff] = 0u;
+                    canvas[outOff + 1u] = 0u;
+                    canvas[outOff + 2u] = 0u;
+                    canvas[outOff + 3u] = 0u;
+                }
+            }
+        } else if (disposal == 3u) {
+            canvas = prevCanvas;
+        }
+        hasTransparency = false;
+        transIndex = 0u;
+        delayMs = 100;
+        disposal = 0u;
+    }
+    return anim;
+}
+
+struct Vp8lBitReader {
+    std::span<const uint8_t> data;
+    size_t bytePos = 0;
+    uint64_t buf = 0;
+    int bits = 0;
+
+    void fill() {
+        while (bits <= 56 && bytePos < data.size()) {
+            buf |= static_cast<uint64_t>(data[bytePos++]) << bits;
+            bits += 8;
+        }
+    }
+
+    uint32_t readBits(int count) {
+        fill();
+        if (count <= 0) {
+            return 0u;
+        }
+        if (bits < count) {
+            return 0u;
+        }
+        const uint32_t val = static_cast<uint32_t>(buf & ((uint64_t{1} << count) - 1u));
+        buf >>= count;
+        bits -= count;
+        return val;
+    }
+
+    bool ok() const {
+        return bytePos <= data.size();
+    }
+};
+
+struct Vp8lHuffman {
+    static constexpr int kMaxBits = 15;
+    std::vector<int32_t> table;
+    int maxBits = 0;
+    uint32_t singleSym = 0;
+    bool isSingle = false;
+
+    bool build(std::span<const int> codeLengths) {
+        std::array<int, kMaxBits + 1> count{};
+        int nonZero = 0;
+        int lastSym = 0;
+        maxBits = 0;
+        for (size_t i = 0; i < codeLengths.size(); i++) {
+            const int len = codeLengths[i];
+            if (len < 0 || len > kMaxBits) {
+                return false;
+            }
+            if (len > 0) {
+                count[len] += 1;
+                nonZero += 1;
+                lastSym = static_cast<int>(i);
+                maxBits = std::max(maxBits, len);
+            }
+        }
+        if (nonZero == 0) {
+            return false;
+        }
+        if (nonZero == 1) {
+            isSingle = true;
+            singleSym = static_cast<uint32_t>(lastSym);
+            maxBits = 0;
+            return true;
+        }
+        isSingle = false;
+        std::array<int, kMaxBits + 1> nextCode{};
+        int code = 0;
+        for (int b = 1; b <= kMaxBits; b++) {
+            code = (code + count[b - 1]) << 1;
+            nextCode[b] = code;
+        }
+        const size_t tableSize = size_t{1} << maxBits;
+        table.assign(tableSize, -1);
+        for (size_t sym = 0; sym < codeLengths.size(); sym++) {
+            const int len = codeLengths[sym];
+            if (len == 0) {
+                continue;
+            }
+            const int rawCode = nextCode[len]++;
+            int rev = 0;
+            for (int b = 0; b < len; b++) {
+                rev = (rev << 1) | ((rawCode >> (len - 1 - b)) & 1);
+            }
+            const int step = 1 << len;
+            for (size_t idx = static_cast<size_t>(rev); idx < tableSize; idx += static_cast<size_t>(step)) {
+                table[idx] = static_cast<int32_t>((sym << 8u) | static_cast<uint32_t>(len));
+            }
+        }
+        return true;
+    }
+
+    bool readSymbol(Vp8lBitReader& br, uint32_t& outSym) const {
+        if (isSingle) {
+            outSym = singleSym;
+            return true;
+        }
+        br.fill();
+        const uint32_t mask = (1u << maxBits) - 1u;
+        const uint32_t key = static_cast<uint32_t>(br.buf & mask);
+        const int32_t entry = table[key];
+        if (entry < 0) {
+            return false;
+        }
+        const int len = entry & 0xFF;
+        if (br.bits < len) {
+            return false;
+        }
+        br.buf >>= len;
+        br.bits -= len;
+        outSym = static_cast<uint32_t>(entry >> 8);
+        return true;
+    }
+};
+
+struct Vp8lTransform {
+    int type = 0;
+    int bits = 0;
+    int xSize = 0;
+    int ySize = 0;
+    std::vector<uint32_t> data;
+};
+
+int vp8lSubSampleSize(int size, int bits) {
+    return (size + (1 << bits) - 1) >> bits;
+}
+
+uint32_t vp8lAddPixels(uint32_t a, uint32_t b) {
+    const uint32_t ca = ((a >> 24u) + (b >> 24u)) & 0xFFu;
+    const uint32_t cr = (((a >> 16u) & 0xFFu) + ((b >> 16u) & 0xFFu)) & 0xFFu;
+    const uint32_t cg = (((a >> 8u) & 0xFFu) + ((b >> 8u) & 0xFFu)) & 0xFFu;
+    const uint32_t cb = ((a & 0xFFu) + (b & 0xFFu)) & 0xFFu;
+    return (ca << 24u) | (cr << 16u) | (cg << 8u) | cb;
+}
+
+uint32_t vp8lAverage2(uint32_t a, uint32_t b) {
+    return (((a ^ b) & 0xFEFEFEFEu) >> 1u) + (a & b);
+}
+
+int vp8lClamp255(int v) {
+    return v < 0 ? 0 : (v > 255 ? 255 : v);
+}
+
+uint32_t vp8lClampedAddSubFull(uint32_t a, uint32_t b, uint32_t c) {
+    uint32_t out = 0;
+    for (int s = 0; s < 32; s += 8) {
+        const int va = static_cast<int>((a >> s) & 0xFFu);
+        const int vb = static_cast<int>((b >> s) & 0xFFu);
+        const int vc = static_cast<int>((c >> s) & 0xFFu);
+        out |= static_cast<uint32_t>(vp8lClamp255(va + vb - vc)) << s;
+    }
+    return out;
+}
+
+uint32_t vp8lClampedAddSubHalf(uint32_t a, uint32_t b) {
+    uint32_t out = 0;
+    for (int s = 0; s < 32; s += 8) {
+        const int va = static_cast<int>((a >> s) & 0xFFu);
+        const int vb = static_cast<int>((b >> s) & 0xFFu);
+        out |= static_cast<uint32_t>(vp8lClamp255(va + (va - vb) / 2)) << s;
+    }
+    return out;
+}
+
+uint32_t vp8lSelectPredictor(uint32_t a, uint32_t b, uint32_t c) {
+    int pa = 0;
+    int pb = 0;
+    for (int s = 0; s < 32; s += 8) {
+        const int va = static_cast<int>((a >> s) & 0xFFu);
+        const int vb = static_cast<int>((b >> s) & 0xFFu);
+        const int vc = static_cast<int>((c >> s) & 0xFFu);
+        const int pred = va + vb - vc;
+        pa += std::abs(pred - va);
+        pb += std::abs(pred - vb);
+    }
+    return pa <= pb ? a : b;
+}
+
+uint32_t vp8lPredict(int mode, uint32_t left, uint32_t top, uint32_t topRight, uint32_t topLeft) {
+    switch (mode) {
+    case 0:
+        return 0xFF000000u;
+    case 1:
+        return left;
+    case 2:
+        return top;
+    case 3:
+        return topRight;
+    case 4:
+        return topLeft;
+    case 5:
+        return vp8lAverage2(vp8lAverage2(left, topRight), top);
+    case 6:
+        return vp8lAverage2(left, topLeft);
+    case 7:
+        return vp8lAverage2(left, top);
+    case 8:
+        return vp8lAverage2(topLeft, top);
+    case 9:
+        return vp8lAverage2(top, topRight);
+    case 10:
+        return vp8lAverage2(vp8lAverage2(left, topLeft), vp8lAverage2(top, topRight));
+    case 11:
+        return vp8lSelectPredictor(left, top, topLeft);
+    case 12:
+        return vp8lClampedAddSubFull(left, top, topLeft);
+    case 13:
+        return vp8lClampedAddSubHalf(vp8lAverage2(left, top), topLeft);
+    default:
+        return left;
+    }
+}
+
+bool vp8lReadHuffmanCode(Vp8lBitReader& br, int alphabetSize, Vp8lHuffman& outTree) {
+    const uint32_t simple = br.readBits(1);
+    std::vector<int> lengths(static_cast<size_t>(alphabetSize), 0);
+    if (simple == 1u) {
+        const uint32_t numSymbols = br.readBits(1) + 1u;
+        const uint32_t isFirst8 = br.readBits(1);
+        const uint32_t sym0 = br.readBits(isFirst8 ? 8 : 1);
+        if (sym0 >= static_cast<uint32_t>(alphabetSize)) {
+            return false;
+        }
+        lengths[sym0] = 1;
+        if (numSymbols == 2u) {
+            const uint32_t sym1 = br.readBits(8);
+            if (sym1 >= static_cast<uint32_t>(alphabetSize)) {
+                return false;
+            }
+            lengths[sym1] = 1;
+        }
+        return outTree.build(lengths);
+    }
+
+    constexpr std::array<int, 19> kCodeLenOrder = {
+        17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    };
+    const int numCodeLenCodes = static_cast<int>(br.readBits(4)) + 4;
+    std::array<int, 19> codeLenCodeLengths{};
+    for (int i = 0; i < numCodeLenCodes; i++) {
+        codeLenCodeLengths[kCodeLenOrder[i]] = static_cast<int>(br.readBits(3));
+    }
+    Vp8lHuffman codeLenTree;
+    if (!codeLenTree.build(codeLenCodeLengths)) {
+        return false;
+    }
+    int maxSymbol = alphabetSize;
+    if (br.readBits(1) == 1u) {
+        const int lengthNBits = 2 + 2 * static_cast<int>(br.readBits(3));
+        maxSymbol = 2 + static_cast<int>(br.readBits(lengthNBits));
+        if (maxSymbol > alphabetSize) {
+            return false;
+        }
+    }
+    int prevNonZero = 8;
+    int sym = 0;
+    while (sym < maxSymbol) {
+        uint32_t code = 0;
+        if (!codeLenTree.readSymbol(br, code)) {
+            return false;
+        }
+        if (code < 16u) {
+            lengths[sym++] = static_cast<int>(code);
+            if (code != 0u) {
+                prevNonZero = static_cast<int>(code);
+            }
+        } else {
+            int repeat = 0;
+            int fillVal = 0;
+            if (code == 16u) {
+                repeat = 3 + static_cast<int>(br.readBits(2));
+                fillVal = prevNonZero;
+            } else if (code == 17u) {
+                repeat = 3 + static_cast<int>(br.readBits(3));
+            } else if (code == 18u) {
+                repeat = 11 + static_cast<int>(br.readBits(7));
+            }
+            if (sym + repeat > alphabetSize) {
+                return false;
+            }
+            for (int r = 0; r < repeat; r++) {
+                lengths[sym++] = fillVal;
+            }
+        }
+    }
+    return outTree.build(lengths);
+}
+
+int vp8lReadLengthOrDistance(Vp8lBitReader& br, uint32_t prefixCode) {
+    if (prefixCode < 4u) {
+        return static_cast<int>(prefixCode) + 1;
+    }
+    const int extraBits = static_cast<int>((prefixCode - 2u) >> 1u);
+    const int offset = static_cast<int>((2u + (prefixCode & 1u)) << extraBits);
+    return offset + static_cast<int>(br.readBits(extraBits)) + 1;
+}
+
+int vp8lMapDistance(int xSize, int distCode) {
+    static constexpr std::array<int8_t, 120> kDistDx = {
+        0, 1, 1, -1, 0, 2, 1, -1, 2, -2, 2, -2, 0, 3, 1, -1, 3, -3, 2, -2,
+        1, -1, 3, -3, 0, 4, 2, -2, 4, -4, 3, -3, 1, -1, 4, -4, 2, -2, 3, -3,
+        0, 5, 4, -4, 1, -1, 5, -5, 2, -2, 5, -5, 3, -3, 0, 6, 4, -4, 1, -1,
+        6, -6, 5, -5, 2, -2, 6, -6, 3, -3, 0, 7, 4, -4, 5, -5, 1, -1, 7, -7,
+        6, -6, 2, -2, 7, -7, 3, -3, 0, 8, 5, -5, 4, -4, 7, -7, 6, -6, 1, -1,
+        8, -8, 2, -2, 8, -8, 3, -3, 7, -7, 5, -5, 6, -6, 4, -4, 8, -8, 0, 1
+    };
+    static constexpr std::array<int8_t, 120> kDistDy = {
+        1, 0, 1, 1, 2, 0, 2, 2, 1, 1, 2, 2, 3, 0, 3, 3, 1, 1, 3, 3,
+        4, 4, 2, 2, 4, 0, 4, 4, 1, 1, 3, 3, 5, 5, 2, 2, 5, 5, 4, 4,
+        5, 0, 3, 3, 6, 6, 1, 1, 6, 6, 2, 2, 5, 5, 6, 0, 4, 4, 7, 7,
+        1, 1, 3, 3, 7, 7, 2, 2, 6, 6, 7, 0, 5, 5, 4, 4, 8, 8, 1, 1,
+        3, 3, 8, 8, 2, 2, 7, 7, 8, 0, 5, 5, 6, 6, 3, 3, 4, 4, 9, 9,
+        1, 1, 9, 9, 2, 2, 8, 8, 4, 4, 6, 6, 5, 5, 7, 7, 3, 3, 9, 9
+    };
+    if (distCode > 120) {
+        return distCode - 120;
+    }
+    const int idx = distCode - 1;
+    const int dist = static_cast<int>(kDistDx[idx]) + static_cast<int>(kDistDy[idx]) * xSize;
+    return dist < 1 ? 1 : dist;
+}
+
+bool vp8lDecodeImage(
+    Vp8lBitReader& br,
+    int xSize,
+    int ySize,
+    bool isTopLevel,
+    std::vector<uint32_t>& outPixels) {
+    if (xSize <= 0 || ySize <= 0) {
+        return false;
+    }
+    const size_t totalPixels = static_cast<size_t>(xSize) * static_cast<size_t>(ySize);
+    int colorCacheBits = 0;
+    std::vector<uint32_t> colorCache;
+    if (br.readBits(1) == 1u) {
+        colorCacheBits = static_cast<int>(br.readBits(4));
+        if (colorCacheBits < 1 || colorCacheBits > 11) {
+            return false;
+        }
+        colorCache.assign(size_t{1} << colorCacheBits, 0u);
+    }
+
+    int huffBits = 0;
+    int huffXSize = 1;
+    std::vector<uint32_t> huffImage;
+    int numHuffGroups = 1;
+    if (isTopLevel && br.readBits(1) == 1u) {
+        huffBits = static_cast<int>(br.readBits(3)) + 2;
+        huffXSize = vp8lSubSampleSize(xSize, huffBits);
+        const int huffYSize = vp8lSubSampleSize(ySize, huffBits);
+        if (!vp8lDecodeImage(br, huffXSize, huffYSize, false, huffImage)) {
+            return false;
+        }
+        int maxGroup = 0;
+        for (uint32_t p : huffImage) {
+            const int g = static_cast<int>((p >> 8u) & 0xFFFFu);
+            maxGroup = std::max(maxGroup, g);
+        }
+        numHuffGroups = maxGroup + 1;
+    }
+
+    const int greenAlphabet = 256 + 24 + (colorCacheBits > 0 ? (1 << colorCacheBits) : 0);
+    struct HuffGroup {
+        std::array<Vp8lHuffman, 5> trees;
+    };
+    std::vector<HuffGroup> groups(static_cast<size_t>(numHuffGroups));
+    const std::array<int, 5> alphabetSizes = {greenAlphabet, 256, 256, 256, 40};
+    for (int g = 0; g < numHuffGroups; g++) {
+        for (int t = 0; t < 5; t++) {
+            if (!vp8lReadHuffmanCode(br, alphabetSizes[t], groups[g].trees[t])) {
+                return false;
+            }
+        }
+    }
+
+    outPixels.assign(totalPixels, 0u);
+    auto insertCache = [&](uint32_t argb) {
+        if (colorCacheBits > 0) {
+            const uint32_t key = (0x1e35a7bdu * argb) >> (32 - colorCacheBits);
+            colorCache[key] = argb;
+        }
+    };
+
+    size_t idx = 0;
+    while (idx < totalPixels) {
+        int groupIdx = 0;
+        if (!huffImage.empty()) {
+            const int px = static_cast<int>(idx % static_cast<size_t>(xSize));
+            const int py = static_cast<int>(idx / static_cast<size_t>(xSize));
+            const size_t hIdx = static_cast<size_t>(py >> huffBits) * static_cast<size_t>(huffXSize) +
+                static_cast<size_t>(px >> huffBits);
+            groupIdx = static_cast<int>((huffImage[hIdx] >> 8u) & 0xFFFFu);
+        }
+        const HuffGroup& grp = groups[groupIdx];
+        uint32_t greenSym = 0;
+        if (!grp.trees[0].readSymbol(br, greenSym)) {
+            return false;
+        }
+        if (greenSym < 256u) {
+            uint32_t r = 0;
+            uint32_t b = 0;
+            uint32_t a = 0;
+            if (!grp.trees[1].readSymbol(br, r) ||
+                !grp.trees[2].readSymbol(br, b) ||
+                !grp.trees[3].readSymbol(br, a)) {
+                return false;
+            }
+            const uint32_t argb = (a << 24u) | (r << 16u) | (greenSym << 8u) | b;
+            outPixels[idx++] = argb;
+            insertCache(argb);
+        } else if (greenSym < 280u) {
+            const int len = vp8lReadLengthOrDistance(br, greenSym - 256u);
+            uint32_t distSym = 0;
+            if (!grp.trees[4].readSymbol(br, distSym)) {
+                return false;
+            }
+            const int rawDist = vp8lReadLengthOrDistance(br, distSym);
+            const int dist = vp8lMapDistance(xSize, rawDist);
+            if (dist <= 0 || static_cast<size_t>(dist) > idx || idx + static_cast<size_t>(len) > totalPixels) {
+                return false;
+            }
+            for (int k = 0; k < len; k++) {
+                const uint32_t argb = outPixels[idx - static_cast<size_t>(dist)];
+                outPixels[idx++] = argb;
+                insertCache(argb);
+            }
+        } else {
+            const uint32_t cacheIdx = greenSym - 280u;
+            if (cacheIdx >= colorCache.size()) {
+                return false;
+            }
+            const uint32_t argb = colorCache[cacheIdx];
+            outPixels[idx++] = argb;
+        }
+    }
+    return true;
+}
+
+DecodedImage decodeWebpLossless(std::span<const uint8_t> vp8lData) {
+    DecodedImage out;
+    if (vp8lData.size() < 5u || vp8lData[0] != 0x2Fu) {
+        return out;
+    }
+    const uint32_t header = readLe32(vp8lData, 1u);
+    int curW = static_cast<int>(header & 0x3FFFu) + 1;
+    const int origW = curW;
+    const int height = static_cast<int>((header >> 14u) & 0x3FFFu) + 1;
+    const int version = static_cast<int>((header >> 29u) & 0x7u);
+    if (version != 0 || origW <= 0 || height <= 0 ||
+        static_cast<uint32_t>(origW) > kMaxImageDimension ||
+        static_cast<uint32_t>(height) > kMaxImageDimension) {
+        return out;
+    }
+
+    Vp8lBitReader br{vp8lData.subspan(5u)};
+    std::vector<Vp8lTransform> transforms;
+    while (br.readBits(1) == 1u) {
+        if (transforms.size() >= 4u) {
+            return out;
+        }
+        Vp8lTransform tr;
+        tr.type = static_cast<int>(br.readBits(2));
+        if (tr.type == 0 || tr.type == 1) {
+            tr.bits = static_cast<int>(br.readBits(3)) + 2;
+            tr.xSize = vp8lSubSampleSize(curW, tr.bits);
+            tr.ySize = vp8lSubSampleSize(height, tr.bits);
+            if (!vp8lDecodeImage(br, tr.xSize, tr.ySize, false, tr.data)) {
+                return out;
+            }
+        } else if (tr.type == 3) {
+            const int numColors = static_cast<int>(br.readBits(8)) + 1;
+            if (!vp8lDecodeImage(br, numColors, 1, false, tr.data)) {
+                return out;
+            }
+            for (size_t i = 1u; i < tr.data.size(); i++) {
+                tr.data[i] = vp8lAddPixels(tr.data[i], tr.data[i - 1u]);
+            }
+            int widthBits = 0;
+            if (numColors <= 2) {
+                widthBits = 3;
+            } else if (numColors <= 4) {
+                widthBits = 2;
+            } else if (numColors <= 16) {
+                widthBits = 1;
+            }
+            tr.bits = widthBits;
+            tr.xSize = curW;
+            curW = vp8lSubSampleSize(curW, widthBits);
+        }
+        transforms.push_back(std::move(tr));
+    }
+
+    std::vector<uint32_t> pixels;
+    if (!vp8lDecodeImage(br, curW, height, true, pixels)) {
+        return out;
+    }
+
+    for (auto it = transforms.rbegin(); it != transforms.rend(); ++it) {
+        const Vp8lTransform& tr = *it;
+        if (tr.type == 2) {
+            for (uint32_t& p : pixels) {
+                const uint32_t g = (p >> 8u) & 0xFFu;
+                const uint32_t r = (((p >> 16u) & 0xFFu) + g) & 0xFFu;
+                const uint32_t b = ((p & 0xFFu) + g) & 0xFFu;
+                p = (p & 0xFF00FF00u) | (r << 16u) | b;
+            }
+        } else if (tr.type == 0) {
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < curW; x++) {
+                    const size_t i = static_cast<size_t>(y) * static_cast<size_t>(curW) + static_cast<size_t>(x);
+                    if (y == 0) {
+                        if (x > 0) {
+                            pixels[i] = vp8lAddPixels(pixels[i], pixels[i - 1u]);
+                        } else {
+                            pixels[i] = vp8lAddPixels(pixels[i], 0xFF000000u);
+                        }
+                    } else if (x == 0) {
+                        pixels[i] = vp8lAddPixels(pixels[i], pixels[i - static_cast<size_t>(curW)]);
+                    } else {
+                        const size_t tIdx = static_cast<size_t>(y >> tr.bits) * static_cast<size_t>(tr.xSize) +
+                            static_cast<size_t>(x >> tr.bits);
+                        const int mode = static_cast<int>((tr.data[tIdx] >> 8u) & 0xFFu);
+                        const uint32_t left = pixels[i - 1u];
+                        const uint32_t top = pixels[i - static_cast<size_t>(curW)];
+                        const uint32_t topLeft = pixels[i - static_cast<size_t>(curW) - 1u];
+                        const uint32_t topRight = x + 1 < curW
+                            ? pixels[i - static_cast<size_t>(curW) + 1u]
+                            : pixels[i - static_cast<size_t>(curW)];
+                        pixels[i] = vp8lAddPixels(pixels[i], vp8lPredict(mode, left, top, topRight, topLeft));
+                    }
+                }
+            }
+        } else if (tr.type == 1) {
+            auto mulDelta = [](int8_t a, uint8_t b) -> int {
+                return (static_cast<int>(a) * static_cast<int>(static_cast<int8_t>(b))) >> 5;
+            };
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < curW; x++) {
+                    const size_t i = static_cast<size_t>(y) * static_cast<size_t>(curW) + static_cast<size_t>(x);
+                    const size_t tIdx = static_cast<size_t>(y >> tr.bits) * static_cast<size_t>(tr.xSize) +
+                        static_cast<size_t>(x >> tr.bits);
+                    const uint32_t m = tr.data[tIdx];
+                    const int8_t gToR = static_cast<int8_t>(m & 0xFFu);
+                    const int8_t gToB = static_cast<int8_t>((m >> 8u) & 0xFFu);
+                    const int8_t rToB = static_cast<int8_t>((m >> 16u) & 0xFFu);
+                    const uint32_t p = pixels[i];
+                    const uint8_t g = static_cast<uint8_t>((p >> 8u) & 0xFFu);
+                    const uint8_t r = static_cast<uint8_t>(
+                        (static_cast<int>((p >> 16u) & 0xFFu) + mulDelta(gToR, g)) & 0xFF);
+                    const uint8_t b = static_cast<uint8_t>(
+                        (static_cast<int>(p & 0xFFu) + mulDelta(gToB, g) + mulDelta(rToB, r)) & 0xFF);
+                    pixels[i] = (p & 0xFF00FF00u) | (static_cast<uint32_t>(r) << 16u) | b;
+                }
+            }
+        } else if (tr.type == 3) {
+            std::vector<uint32_t> expanded(
+                static_cast<size_t>(tr.xSize) * static_cast<size_t>(height),
+                0u);
+            const int bitsPerPx = 8 >> tr.bits;
+            const uint32_t mask = (1u << bitsPerPx) - 1u;
+            const int pxPerPacked = 1 << tr.bits;
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < tr.xSize; x++) {
+                    const int packedX = x >> tr.bits;
+                    const int sub = x & (pxPerPacked - 1);
+                    const size_t srcIdx = static_cast<size_t>(y) * static_cast<size_t>(curW) +
+                        static_cast<size_t>(packedX);
+                    const uint32_t gVal = (pixels[srcIdx] >> 8u) & 0xFFu;
+                    const uint32_t palIdx = (gVal >> (sub * bitsPerPx)) & mask;
+                    expanded[static_cast<size_t>(y) * static_cast<size_t>(tr.xSize) + static_cast<size_t>(x)] =
+                        palIdx < tr.data.size() ? tr.data[palIdx] : 0u;
+                }
+            }
+            pixels.swap(expanded);
+            curW = tr.xSize;
+        }
+    }
+
+    out.width = curW;
+    out.height = height;
+    out.pixelsRgba8.resize(static_cast<size_t>(curW) * static_cast<size_t>(height) * 4u);
+    for (size_t i = 0; i < pixels.size(); i++) {
+        const uint32_t argb = pixels[i];
+        out.pixelsRgba8[i * 4u] = static_cast<uint8_t>((argb >> 16u) & 0xFFu);
+        out.pixelsRgba8[i * 4u + 1u] = static_cast<uint8_t>((argb >> 8u) & 0xFFu);
+        out.pixelsRgba8[i * 4u + 2u] = static_cast<uint8_t>(argb & 0xFFu);
+        out.pixelsRgba8[i * 4u + 3u] = static_cast<uint8_t>((argb >> 24u) & 0xFFu);
+    }
+    return out;
+}
+
+DecodedImage decodeWebp(std::span<const uint8_t> bytes) {
+    if (bytes.size() < 12u ||
+        std::memcmp(bytes.data(), "RIFF", 4) != 0 ||
+        std::memcmp(bytes.data() + 8u, "WEBP", 4) != 0) {
+        return {};
+    }
+    size_t pos = 12u;
+    while (pos + 8u <= bytes.size()) {
+        const uint32_t chunkSize = readLe32(bytes, pos + 4u);
+        const size_t dataStart = pos + 8u;
+        if (dataStart + chunkSize > bytes.size()) {
+            break;
+        }
+        if (std::memcmp(bytes.data() + pos, "VP8L", 4) == 0) {
+            return decodeWebpLossless(bytes.subspan(dataStart, chunkSize));
+        }
+        pos = dataStart + chunkSize + (chunkSize & 1u);
+    }
+    return {};
+}
+}
+
+bool ImageLoader::inflateZlib(std::span<const uint8_t> zlibBytes, std::vector<uint8_t>& outRaw) {
+    return inflateZlibInternal(zlibBytes, outRaw);
 }
 
 DecodedImage ImageLoader::loadFromFile(std::string_view filePath) {
@@ -1150,6 +2104,17 @@ DecodedImage ImageLoader::loadFromMemory(std::span<const uint8_t> encodedBytes) 
     if (encodedBytes.size() >= 8 && std::memcmp(encodedBytes.data(), kPngSig.data(), 8) == 0) {
         return decodePng(encodedBytes);
     }
+    if (encodedBytes.size() >= 6 &&
+        (std::memcmp(encodedBytes.data(), "GIF87a", 6) == 0 ||
+            std::memcmp(encodedBytes.data(), "GIF89a", 6) == 0)) {
+        AnimatedImage anim = decodeAnimatedGif(encodedBytes);
+        return anim.isValid() ? std::move(anim.frames.front().image) : DecodedImage{};
+    }
+    if (encodedBytes.size() >= 12 &&
+        std::memcmp(encodedBytes.data(), "RIFF", 4) == 0 &&
+        std::memcmp(encodedBytes.data() + 8, "WEBP", 4) == 0) {
+        return decodeWebp(encodedBytes);
+    }
     if (encodedBytes[0] == 0xFFu && encodedBytes[1] == 0xD8u) {
         return decodeJpeg(encodedBytes);
     }
@@ -1157,5 +2122,42 @@ DecodedImage ImageLoader::loadFromMemory(std::span<const uint8_t> encodedBytes) 
         return decodeBmp(encodedBytes);
     }
     return decodeTga(encodedBytes);
+}
+
+AnimatedImage ImageLoader::loadAnimatedFromFile(std::string_view filePath) {
+    if (filePath.empty()) {
+        return {};
+    }
+    std::ifstream file(std::string(filePath), std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        return {};
+    }
+    const std::streamsize size = file.tellg();
+    if (size <= 0) {
+        return {};
+    }
+    file.seekg(0, std::ios::beg);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) {
+        return {};
+    }
+    return loadAnimatedFromMemory(bytes);
+}
+
+AnimatedImage ImageLoader::loadAnimatedFromMemory(std::span<const uint8_t> encodedBytes) {
+    if (encodedBytes.size() >= 6 &&
+        (std::memcmp(encodedBytes.data(), "GIF87a", 6) == 0 ||
+            std::memcmp(encodedBytes.data(), "GIF89a", 6) == 0)) {
+        return decodeAnimatedGif(encodedBytes);
+    }
+    DecodedImage still = loadFromMemory(encodedBytes);
+    if (!still.isValid()) {
+        return {};
+    }
+    AnimatedImage out;
+    out.width = still.width;
+    out.height = still.height;
+    out.frames.push_back(AnimatedImageFrame{std::move(still), 0});
+    return out;
 }
 }

@@ -65,3 +65,44 @@ HOLO_TEST(BeginFrame_WhenSubFramePressAndReleaseQueued_LatchesBothPressedAndRele
     HOLO_EXPECT(!input.wasKeyPressed(holo::Key::Enter));
     HOLO_EXPECT(!input.wasKeyReleased(holo::Key::Enter));
 }
+
+HOLO_TEST(MultiTouchPinchAndDroppedFiles_WhenQueued_TrackGesturesAndClearPerFrame) {
+    holo::InputState input;
+
+    input.setTouchPoint(1u, 100.0f, 100.0f, holo::TouchPhase::Began);
+    input.setTouchPoint(2u, 200.0f, 100.0f, holo::TouchPhase::Began);
+    input.addDroppedFile("C:/tmp/sample.png");
+    input.beginFrame(0.0f, 0.0f, false);
+
+    HOLO_EXPECT(input.activeTouches().size() == 2u);
+    HOLO_EXPECT(input.pinchGesture().active);
+    HOLO_EXPECT_NEAR(input.pinchGesture().distance, 100.0f, 0.01f);
+    HOLO_EXPECT_NEAR(input.pinchGesture().scale, 1.0f, 0.01f);
+    HOLO_EXPECT(input.hasDroppedFiles());
+    HOLO_EXPECT(input.droppedFiles().size() == 1u);
+    HOLO_EXPECT(input.droppedFiles()[0] == "C:/tmp/sample.png");
+
+    input.setTouchPoint(1u, 50.0f, 100.0f, holo::TouchPhase::Moved);
+    input.setTouchPoint(2u, 250.0f, 100.0f, holo::TouchPhase::Moved);
+    input.beginFrame(0.0f, 0.0f, false);
+
+    HOLO_EXPECT(!input.hasDroppedFiles());
+    HOLO_EXPECT(input.pinchGesture().active);
+    HOLO_EXPECT_NEAR(input.pinchGesture().distance, 200.0f, 0.01f);
+    HOLO_EXPECT_NEAR(input.pinchGesture().scale, 2.0f, 0.01f);
+    HOLO_EXPECT_NEAR(input.pinchGesture().deltaScale, 1.0f, 0.01f);
+
+    input.setTouchPoint(1u, 50.0f, 100.0f, holo::TouchPhase::Ended);
+    input.setTouchPoint(2u, 250.0f, 100.0f, holo::TouchPhase::Ended);
+    input.beginFrame(0.0f, 0.0f, false);
+    input.beginFrame(0.0f, 0.0f, false);
+
+    HOLO_EXPECT(input.activeTouches().empty());
+    HOLO_EXPECT(!input.pinchGesture().active);
+
+    input.addPinchDelta(0.25f, 320.0f, 240.0f);
+    input.beginFrame(0.0f, 0.0f, false);
+    HOLO_EXPECT(input.pinchGesture().active);
+    HOLO_EXPECT_NEAR(input.pinchGesture().deltaScale, 0.25f, 0.01f);
+    HOLO_EXPECT_NEAR(input.pinchGesture().center.x, 320.0f, 0.01f);
+}

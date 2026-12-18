@@ -154,3 +154,93 @@ HOLO_TEST(JpegAndSvgPath_WhenInvalidTableIndexOrUnterminatedSliceGiven_HandleSaf
     HOLO_EXPECT_NEAR(subpaths[0].points[1].x, 10.0f, 0.01f);
     HOLO_EXPECT_NEAR(subpaths[0].points[1].y, 20.0f, 0.01f);
 }
+
+HOLO_TEST(AnimatedGif_WhenTwoFramesProvided_DecodesCanvasDelayAndLoopCount) {
+    const std::vector<uint8_t> gif = {
+        'G', 'I', 'F', '8', '9', 'a',
+        0x01u, 0x00u, 0x01u, 0x00u,
+        0x80u, 0x00u, 0x00u,
+        0xFFu, 0x00u, 0x00u,
+        0x00u, 0x00u, 0xFFu,
+        0x21u, 0xFFu, 0x0Bu,
+        'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0',
+        0x03u, 0x01u, 0x03u, 0x00u, 0x00u,
+        0x21u, 0xF9u, 0x04u, 0x00u, 0x05u, 0x00u, 0x00u, 0x00u,
+        0x2Cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x01u, 0x00u, 0x00u,
+        0x02u, 0x02u, 0x44u, 0x01u, 0x00u,
+        0x21u, 0xF9u, 0x04u, 0x00u, 0x0Cu, 0x00u, 0x00u, 0x00u,
+        0x2Cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x01u, 0x00u, 0x00u,
+        0x02u, 0x02u, 0x4Cu, 0x01u, 0x00u,
+        0x3Bu
+    };
+    const holo::AnimatedImage anim = holo::ImageLoader::loadAnimatedFromMemory(gif);
+    HOLO_EXPECT(anim.isValid());
+    HOLO_EXPECT(anim.width == 1 && anim.height == 1);
+    HOLO_EXPECT(anim.loopCount == 3);
+    HOLO_EXPECT(anim.frames.size() == 2u);
+    HOLO_EXPECT(anim.frames[0].delayMs == 50);
+    HOLO_EXPECT(anim.frames[1].delayMs == 120);
+    HOLO_EXPECT(anim.frames[0].image.pixelsRgba8[0] == 255u);
+    HOLO_EXPECT(anim.frames[0].image.pixelsRgba8[2] == 0u);
+    HOLO_EXPECT(anim.frames[1].image.pixelsRgba8[0] == 0u);
+    HOLO_EXPECT(anim.frames[1].image.pixelsRgba8[2] == 255u);
+
+    const holo::DecodedImage still = holo::ImageLoader::loadFromMemory(gif);
+    HOLO_EXPECT(still.isValid());
+    HOLO_EXPECT(still.pixelsRgba8[0] == 255u);
+}
+
+HOLO_TEST(WebpLossless_WhenValidVp8lProvided_DecodesPixels) {
+    std::vector<uint8_t> vp8l = {0x2Fu, 0x00u, 0x00u, 0x00u, 0x00u};
+    uint64_t bitBuf = 0;
+    int bitCount = 0;
+    auto pushBits = [&](uint32_t val, int n) {
+        bitBuf |= static_cast<uint64_t>(val) << bitCount;
+        bitCount += n;
+        while (bitCount >= 8) {
+            vp8l.push_back(static_cast<uint8_t>(bitBuf & 0xFFu));
+            bitBuf >>= 8;
+            bitCount -= 8;
+        }
+    };
+    auto pushSimpleSym = [&](uint32_t sym) {
+        pushBits(1u, 1);
+        pushBits(0u, 1);
+        pushBits(1u, 1);
+        pushBits(sym, 8);
+    };
+    pushBits(0u, 1);
+    pushBits(0u, 1);
+    pushBits(0u, 1);
+    pushSimpleSym(128u);
+    pushSimpleSym(255u);
+    pushSimpleSym(64u);
+    pushSimpleSym(255u);
+    pushSimpleSym(0u);
+    if (bitCount > 0) {
+        vp8l.push_back(static_cast<uint8_t>(bitBuf & 0xFFu));
+    }
+
+    const uint32_t chunkSize = static_cast<uint32_t>(vp8l.size());
+    const uint32_t riffSize = 12u + chunkSize + (chunkSize & 1u);
+    std::vector<uint8_t> webp = {'R', 'I', 'F', 'F'};
+    for (int i = 0; i < 4; i++) {
+        webp.push_back(static_cast<uint8_t>((riffSize >> (i * 8)) & 0xFFu));
+    }
+    webp.insert(webp.end(), {'W', 'E', 'B', 'P', 'V', 'P', '8', 'L'});
+    for (int i = 0; i < 4; i++) {
+        webp.push_back(static_cast<uint8_t>((chunkSize >> (i * 8)) & 0xFFu));
+    }
+    webp.insert(webp.end(), vp8l.begin(), vp8l.end());
+    if ((chunkSize & 1u) != 0u) {
+        webp.push_back(0u);
+    }
+
+    const holo::DecodedImage img = holo::ImageLoader::loadFromMemory(webp);
+    HOLO_EXPECT(img.isValid());
+    HOLO_EXPECT(img.width == 1 && img.height == 1);
+    HOLO_EXPECT(img.pixelsRgba8[0] == 255u);
+    HOLO_EXPECT(img.pixelsRgba8[1] == 128u);
+    HOLO_EXPECT(img.pixelsRgba8[2] == 64u);
+    HOLO_EXPECT(img.pixelsRgba8[3] == 255u);
+}
