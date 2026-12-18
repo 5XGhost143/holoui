@@ -4,8 +4,6 @@ Zero-dependency C++20 UI library for game engines, tools, and desktop apps.
 
 **[Documentation (`docs/index.md`)](docs/index.md)**
 
----
-
 ## Documentation Categories
 
 ### Fundamentals
