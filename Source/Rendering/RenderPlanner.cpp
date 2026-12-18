@@ -169,10 +169,14 @@ EffectConstants makeBlurConstants(
 EffectConstants makeCompositeConstants(
     int viewportW,
     int viewportH,
-    const LayerEffectParams& params) {
+    const LayerEffectParams& params,
+    bool hasBackdrop,
+    bool flipBackdropUvY) {
     EffectConstants c{};
     c.viewportAndPad[0] = static_cast<float>(viewportW);
     c.viewportAndPad[1] = static_cast<float>(viewportH);
+    c.viewportAndPad[2] = hasBackdrop ? static_cast<float>(params.blendMode) : 0.0f;
+    c.viewportAndPad[3] = flipBackdropUvY ? 1.0f : 0.0f;
     c.modeAndStep[0] = 1.0f;
     c.colorAdjust[0] = params.brightness;
     c.colorAdjust[1] = params.grayscale;
@@ -302,6 +306,7 @@ uint32_t emitTwoPassBlur(
 void RenderPlan::clear() {
     viewportWidth = 0;
     viewportHeight = 0;
+    logicalViewport = Vec2();
     hasAtlasData = false;
     atlasWidth = 0;
     atlasHeight = 0;
@@ -323,10 +328,15 @@ void RenderPlanner::build(
     RenderPlan& outPlan) {
     outPlan.clear();
 
-    const int viewportW = static_cast<int>(std::lround(viewport.x));
-    const int viewportH = static_cast<int>(std::lround(viewport.y));
+    const int logicalIntW = std::max(0, static_cast<int>(std::lround(viewport.x)));
+    const int logicalIntH = std::max(0, static_cast<int>(std::lround(viewport.y)));
+    const int viewportW = options.framebufferWidth > 0 ? options.framebufferWidth : logicalIntW;
+    const int viewportH = options.framebufferHeight > 0 ? options.framebufferHeight : logicalIntH;
     outPlan.viewportWidth = viewportW;
     outPlan.viewportHeight = viewportH;
+    outPlan.logicalViewport = viewport.x > 0.0f && viewport.y > 0.0f
+        ? viewport
+        : Vec2(static_cast<float>(viewportW), static_cast<float>(viewportH));
 
     outPlan.atlasWidth = atlas.atlasWidth();
     outPlan.atlasHeight = atlas.atlasHeight();
@@ -338,9 +348,32 @@ void RenderPlanner::build(
     outPlan.uiIndices = drawList.indices();
     outPlan.geometryHash = drawList.frameHash();
 
-    if (viewportW <= 0 || viewportH <= 0 || drawList.isEmpty()) {
+    if (viewportW <= 0 || viewportH <= 0 || outPlan.logicalViewport.x <= 0.0f ||
+        outPlan.logicalViewport.y <= 0.0f || drawList.isEmpty()) {
         return;
     }
+
+    const float fbScaleX = static_cast<float>(viewportW) / outPlan.logicalViewport.x;
+    const float fbScaleY = static_cast<float>(viewportH) / outPlan.logicalViewport.y;
+    const float fbScaleUniform = (fbScaleX + fbScaleY) * 0.5f;
+    const auto toPhysicalRect = [fbScaleX, fbScaleY](const Rect& r) {
+        return Rect(r.x * fbScaleX, r.y * fbScaleY, r.width * fbScaleX, r.height * fbScaleY);
+    };
+    const auto toPhysicalParams = [fbScaleX, fbScaleY, fbScaleUniform](const LayerEffectParams& p) {
+        LayerEffectParams scaled = p;
+        scaled.bounds = Rect(
+            p.bounds.x * fbScaleX,
+            p.bounds.y * fbScaleY,
+            p.bounds.width * fbScaleX,
+            p.bounds.height * fbScaleY);
+        scaled.blurRadius = p.blurRadius * fbScaleUniform;
+        scaled.radii = CornerRadii(
+            p.radii.topLeft * fbScaleUniform,
+            p.radii.topRight * fbScaleUniform,
+            p.radii.bottomRight * fbScaleUniform,
+            p.radii.bottomLeft * fbScaleUniform);
+        return scaled;
+    };
 
     const Rect fullViewport(0.0f, 0.0f, static_cast<float>(viewportW), static_cast<float>(viewportH));
     TargetPool pool(viewportW, viewportH, outPlan.offscreenTargets);
@@ -361,7 +394,11 @@ void RenderPlanner::build(
     for (const DrawCommand& command : drawList.commands()) {
         if (command.kind == DrawCommandKind::PushLayer) {
             const uint32_t layerTarget = pool.acquireLayer();
-            layerStack.push_back(ActiveLayerState{layerTarget, command.effect, command.clipRect});
+            layerStack.push_back(ActiveLayerState{
+                layerTarget,
+                toPhysicalParams(command.effect),
+                toPhysicalRect(command.clipRect)
+            });
 
             RenderStep beginLayer;
             beginLayer.kind = RenderStepKind::BeginTarget;
@@ -403,6 +440,27 @@ void RenderPlanner::build(
                     deferredToMain);
             }
 
+            uint32_t backdropSrc = kNoBackdropTarget;
+            bool backdropBottomLeft = options.flipFramebufferUvY;
+            if (finished.params.blendMode != BlendMode::Normal &&
+                !compositeBounds.isEmpty()) {
+                if (restoreTarget == kMainRenderTarget && options.hasUserBackdrop) {
+                    backdropSrc = kUserBackdropTarget;
+                    backdropBottomLeft = options.userBackdropBottomLeftOrigin;
+                } else if (restoreTarget != kMainRenderTarget || options.supportsMainTargetCopy) {
+                    const uint32_t copyTarget = pool.ensureBackdropCopy();
+                    RenderStep copyStep;
+                    copyStep.kind = RenderStepKind::CopyBackdrop;
+                    copyStep.targetIndex = copyTarget;
+                    copyStep.sourceTargetIndex = restoreTarget;
+                    copyStep.targetWidth = viewportW;
+                    copyStep.targetHeight = viewportH;
+                    outPlan.steps.push_back(copyStep);
+                    backdropSrc = copyTarget;
+                    backdropBottomLeft = options.flipFramebufferUvY;
+                }
+            }
+
             RenderStep resumeTarget;
             resumeTarget.kind = RenderStepKind::BeginTarget;
             resumeTarget.targetIndex = restoreTarget;
@@ -427,6 +485,8 @@ void RenderPlanner::build(
                 composite.kind = RenderStepKind::EffectQuad;
                 composite.effectMode = EffectQuadMode::CompositeLayer;
                 composite.sourceTargetIndex = compositeSource;
+                composite.backdropTargetIndex = backdropSrc;
+                composite.blendMode = finished.params.blendMode;
                 composite.effectVertexOffset = appendQuadVertices(
                     outPlan.effectVertices,
                     compositeBounds,
@@ -434,7 +494,12 @@ void RenderPlanner::build(
                     uvMax);
                 composite.hasClip = true;
                 composite.clipRect = finished.clipRect;
-                composite.effectConstants = makeCompositeConstants(viewportW, viewportH, finished.params);
+                composite.effectConstants = makeCompositeConstants(
+                    viewportW,
+                    viewportH,
+                    finished.params,
+                    backdropSrc != kNoBackdropTarget,
+                    backdropBottomLeft);
                 outPlan.steps.push_back(composite);
             }
 
@@ -445,8 +510,10 @@ void RenderPlanner::build(
         }
 
         if (command.kind == DrawCommandKind::BackdropBlur) {
-            const Rect& box = command.effect.bounds;
-            if (box.isEmpty() || command.effect.blurRadius <= kMinBlurRadius) {
+            const Rect box = toPhysicalRect(command.effect.bounds);
+            const LayerEffectParams scaledEffect = toPhysicalParams(command.effect);
+            const Rect scaledClip = toPhysicalRect(command.clipRect);
+            if (box.isEmpty() || scaledEffect.blurRadius <= kMinBlurRadius) {
                 continue;
             }
 
@@ -472,7 +539,7 @@ void RenderPlanner::build(
                 srcBottomLeftOrigin = options.flipFramebufferUvY;
             }
 
-            const float pad = std::ceil(command.effect.blurRadius * kBlurPadMultiplier);
+            const float pad = std::ceil(scaledEffect.blurRadius * kBlurPadMultiplier);
             const Rect padded = Rect(
                 box.x - pad,
                 box.y - pad,
@@ -490,7 +557,7 @@ void RenderPlanner::build(
                     backdropSrc,
                     srcBottomLeftOrigin,
                     padded,
-                    command.effect.blurRadius,
+                    scaledEffect.blurRadius,
                     viewportW,
                     viewportH,
                     options.flipFramebufferUvY,
@@ -506,7 +573,7 @@ void RenderPlanner::build(
             resumeTarget.targetHeight = viewportH;
             outPlan.steps.push_back(resumeTarget);
 
-            if (!command.clipRect.intersect(fullViewport).isEmpty()) {
+            if (!scaledClip.intersect(fullViewport).isEmpty()) {
                 Vec2 uvMin;
                 Vec2 uvMax;
                 computeUvs(box, viewportW, viewportH, blurredBottomLeftOrigin, uvMin, uvMax);
@@ -517,8 +584,8 @@ void RenderPlanner::build(
                 composite.sourceTargetIndex = blurredTarget;
                 composite.effectVertexOffset = appendQuadVertices(outPlan.effectVertices, box, uvMin, uvMax);
                 composite.hasClip = true;
-                composite.clipRect = command.clipRect;
-                composite.effectConstants = makeBackdropCompositeConstants(viewportW, viewportH, command.effect);
+                composite.clipRect = scaledClip;
+                composite.effectConstants = makeBackdropCompositeConstants(viewportW, viewportH, scaledEffect);
                 outPlan.steps.push_back(composite);
             }
             continue;
@@ -531,7 +598,7 @@ void RenderPlanner::build(
             batch.indexCount = command.indexCount;
             batch.textureId = command.textureId;
             batch.hasClip = true;
-            batch.clipRect = command.clipRect;
+            batch.clipRect = toPhysicalRect(command.clipRect);
             outPlan.steps.push_back(batch);
         }
     }

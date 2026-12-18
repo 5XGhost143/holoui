@@ -46,6 +46,7 @@ public:
 
     void prepareFrame(VkCommandBuffer transferAndOffscreenCmd);
     void render(VkCommandBuffer commandBuffer);
+    void renderPlan(VkCommandBuffer commandBuffer, const RenderPlan& plan);
 
     void setBackdropTexture(TextureId textureId);
 
@@ -87,6 +88,11 @@ private:
     bool initializeResources();
     void releaseResources();
     void flushRetiredSlot(size_t slot);
+    void recordMainSteps(
+        VkCommandBuffer commandBuffer,
+        const RenderPlan& plan,
+        const Vec2& viewport,
+        bool usePreparedBuffers);
 
     bool ensureBufferCapacity(
         BufferResource& resource,
@@ -143,12 +149,15 @@ private:
     VkPipelineLayout _effectPipelineLayout = VK_NULL_HANDLE;
     VkPipeline _effectBlurPipeline = VK_NULL_HANDLE;
     VkPipeline _effectCompositeMainPipeline = VK_NULL_HANDLE;
+    VkPipeline _effectBlendMainPipeline = VK_NULL_HANDLE;
     VkPipeline _effectCompositeOffscreenPipeline = VK_NULL_HANDLE;
 
     VkCommandPool _internalCmdPool = VK_NULL_HANDLE;
 
     std::vector<BufferResource> _vertexBuffers;
     std::vector<BufferResource> _indexBuffers;
+    std::vector<BufferResource> _planVertexBuffers;
+    std::vector<BufferResource> _planIndexBuffers;
     std::vector<uint64_t> _vertexBufferHashes;
     std::vector<BufferResource> _effectQuadBuffers;
     std::vector<BufferResource> _stagingBuffers;

@@ -9,13 +9,26 @@ FrameArena::FrameArena(size_t defaultBlockBytes)
 }
 
 FrameArena::~FrameArena() {
+    runDestructors();
     for (Block& block : _blocks) {
         std::free(block.data);
     }
     _blocks.clear();
 }
 
+void FrameArena::runDestructors() {
+    for (size_t i = _destructors.size(); i > 0;) {
+        i -= 1;
+        const DestructorEntry& entry = _destructors[i];
+        if (entry.destroy != nullptr && entry.pointer != nullptr) {
+            entry.destroy(entry.pointer);
+        }
+    }
+    _destructors.clear();
+}
+
 void FrameArena::reset() {
+    runDestructors();
     for (Block& block : _blocks) {
         block.used = 0;
     }

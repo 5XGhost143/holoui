@@ -91,6 +91,7 @@ private:
         NodeId id = kInvalidNode;
         float baseMain = 0.0f;
         float baseCross = 0.0f;
+        float baseline = 0.0f;
         float resolvedMain = 0.0f;
         float resolvedCross = 0.0f;
         float marginMainStart = 0.0f;
@@ -109,6 +110,7 @@ private:
         size_t first = 0;
         size_t count = 0;
         float lineCrossSize = 0.0f;
+        float lineMaxBaseline = 0.0f;
     };
 
     struct GridPlacementScratch {
@@ -121,7 +123,19 @@ private:
         Vec2 measured;
     };
 
+    struct CachedStyleRef {
+        enum Source : uint8_t {
+            Uncached = 0,
+            Declared,
+            OwnedDefault,
+            SharedDefault,
+            Effective
+        };
+        Source source = Uncached;
+    };
+
     const Style* resolveDefaultStylePtr(const LayoutNode& node) const;
+    const Style& resolveCachedStyle(const CachedStyleRef& ref, size_t index) const;
     const Style& effectiveDeclaration(NodeId id);
     Vec2 measureText(NodeId id, float maxWidth, const SolveEnv& env);
     Vec2 computeIntrinsicBorderSize(
@@ -147,14 +161,14 @@ private:
     void layoutGridChildren(NodeId parentId, size_t flowFirst, size_t flowCount, const SolveEnv& env);
     void layoutAbsoluteChild(NodeId parentId, NodeId childId, const SolveEnv& env);
     void applyScrollAndPropagateOffset(NodeId id, const Vec2& delta, const Rect& activeClip, bool parentClipped);
-    void shiftSubtree(NodeId id, const Vec2& delta);
+    void shiftSubtree(NodeId id, const Vec2& delta, bool shiftOwnClip = false);
     void applyAnchorPositioning(const Vec2& viewportSize);
 
     std::vector<LayoutNode> _nodes;
     size_t _nodeCount = 0;
     std::vector<Style> _ownedDefaultStyles;
     std::vector<Style> _effectiveStyles;
-    std::vector<const Style*> _effectiveStylePtrs;
+    std::vector<CachedStyleRef> _effectiveStylePtrs;
     std::vector<TextMeasureEntry> _textMeasures;
     std::vector<ResolveState> _resolveStates;
     std::vector<MeasureEntry> _measureEntries;

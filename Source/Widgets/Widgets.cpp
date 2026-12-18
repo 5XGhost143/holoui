@@ -117,6 +117,58 @@ void selectionBounds(const TextEditState& edit, const std::string& value, size_t
     outEnd = std::max(a, b);
 }
 
+size_t utf8CountCodepointsRange(std::string_view textValue, size_t startByte, size_t endByte) {
+    size_t cursor = std::min(startByte, textValue.size());
+    const size_t limit = std::min(endByte, textValue.size());
+    size_t count = 0;
+    while (cursor < limit) {
+        (void)Utf8::decodeNext(textValue, cursor);
+        count += 1;
+    }
+    return count;
+}
+
+size_t utf8AdvanceCodepointsInLine(
+    std::string_view textValue,
+    size_t lineStart,
+    size_t lineEnd,
+    size_t codepointCount) {
+    size_t cursor = std::min(lineStart, textValue.size());
+    const size_t limit = std::min(lineEnd, textValue.size());
+    size_t count = 0;
+    while (cursor < limit && count < codepointCount) {
+        (void)Utf8::decodeNext(textValue, cursor);
+        count += 1;
+    }
+    return std::min(cursor, limit);
+}
+
+void updateHorizontalTextScroll(
+    Context& ctx,
+    TextEditState& edit,
+    const WidgetInteraction& interaction,
+    const ComputedStyle& preview,
+    const TextStyle& measureStyle,
+    float caretX,
+    std::string_view fullText) {
+    if (interaction.hasBounds) {
+        const float visibleContentW = std::max(
+            1.0f,
+            interaction.previousBounds.width -
+                (preview.effectiveBorderLeft() + preview.effectiveBorderRight() + preview.padding.horizontal()));
+        if (caretX - edit.scrollX > visibleContentW - kCaretScrollPadding) {
+            edit.scrollX = std::max(0.0f, caretX - (visibleContentW - kCaretScrollPadding));
+        } else if (caretX < edit.scrollX) {
+            edit.scrollX = caretX;
+        }
+        const float fullTextW = ctx.measureText(fullText, measureStyle).x;
+        const float maxScrollX = std::max(0.0f, fullTextW - visibleContentW + kCaretScrollPadding);
+        edit.scrollX = std::clamp(edit.scrollX, 0.0f, maxScrollX);
+    } else {
+        edit.scrollX = 0.0f;
+    }
+}
+
 bool eraseSelectedRange(TextEditState& edit, std::string& value) {
     size_t s = 0;
     size_t e = 0;
@@ -164,7 +216,7 @@ void assignNodeInteraction(
     node.flags.active = interaction.held;
     node.flags.focused = interaction.focused;
     node.flags.focusVisible = interaction.focusVisible;
-    node.flags.disabled = !enabled;
+    node.flags.disabled = !(enabled && interaction.enabled);
     node.flags.checked = checked;
 }
 
@@ -193,6 +245,7 @@ const Style& defaultButtonStyle() {
         .fontSize(15)
         .fontWeight(600)
         .textAlign(Center)
+        .textWrap(false)
         .cursor(Pointer)
         .transition(0.16f, EaseOut)
         .hover(style().background(var("accent-hover")).color("#ffffff").borderColor("transparent"))
@@ -256,7 +309,7 @@ void scrollArea(const Style& customStyle) {
         .flex(Column)
         .gap(10)
         .overflow(Scroll)
-        .scrollbarWidth(6.0f)
+        .scrollbarWidth(10.0f)
         .smoothScroll();
     const NodeId areaId = ctx->layout().addNodeWithDefault(
         ctx->currentParentNode(),
@@ -272,6 +325,18 @@ void end() {
     if (ctx == nullptr || !ctx->isInsideFrame()) {
         return;
     }
+    const NodeId closingId = ctx->currentParentNode();
+    if (closingId != kInvalidNode) {
+        const LayoutNode& closingNode = ctx->layout().node(closingId);
+        if (closingNode.stableKey != 0 &&
+            (closingNode.widgetType == WidgetType::Box || closingNode.widgetType == WidgetType::ScrollArea)) {
+            const Rect prevBounds = ctx->previousBoundsFor(closingNode.stableKey);
+            const bool prevHovered = !prevBounds.isEmpty() &&
+                prevBounds.contains(ctx->input().mousePosition()) &&
+                ctx->isWidgetUnobstructedAtMouse(closingNode.stableKey);
+            ctx->recordLastWidget(closingNode.stableKey, prevBounds, prevHovered);
+        }
+    }
     ctx->popContainerNode();
 }
 
@@ -282,8 +347,145 @@ void text(std::string_view content, const Style& customStyle) {
     }
 
     const uint64_t id = ctx->nextWidgetId(content);
-    const NodeId textId = ctx->layout().addNode(ctx->currentParentNode(), WidgetType::Text, customStyle, id);
-    ctx->layout().node(textId).textContent.assign(ctx->visibleLabel(content));
+    const std::string_view visible = ctx->visibleLabel(content);
+    const NodeId parentId = ctx->currentParentNode();
+    const ComputedStyle* parentComputed = parentId != kInvalidNode
+        ? &ctx->layout().node(parentId).computed
+        : nullptr;
+    const bool maybeSelectable =
+        customStyle.hasExplicitUserSelect() ||
+        (parentComputed != nullptr && parentComputed->rare->userSelectExplicit);
+
+    if (!maybeSelectable) {
+        const NodeId textId = ctx->layout().addNode(parentId, WidgetType::Text, customStyle, id);
+        ctx->layout().node(textId).textContent.assign(visible);
+        return;
+    }
+
+    const WidgetInteraction inter = ctx->interactWidget(id, true, true);
+    const ComputedStyle preview = ctx->resolveStyle(
+        customStyle,
+        parentComputed,
+        inter.previousBounds.isEmpty()
+            ? ctx->viewportSize()
+            : Vec2(inter.previousBounds.width, inter.previousBounds.height));
+    const NodeId textId = ctx->layout().addNode(
+        parentId,
+        WidgetType::Text,
+        customStyle.cursor(CursorKind::Text),
+        id);
+    LayoutNode& node = ctx->layout().node(textId);
+    node.textContent.assign(visible);
+    assignNodeInteraction(node, inter, true);
+    if (!preview.rare->userSelect || visible.empty()) {
+        return;
+    }
+
+    TextEditState& sel = ctx->textEditState(id);
+    sel.caretByte = std::min(sel.caretByte, visible.size());
+    sel.selectionAnchorByte = std::min(sel.selectionAnchorByte, visible.size());
+    const TextStyle measureStyle = preview.toTextStyle();
+    const float contentLeft = inter.previousBounds.x + preview.effectiveBorderLeft() + preview.padding.left;
+    const std::string strVal(visible);
+
+    if (inter.pressed && inter.hasBounds) {
+        const float localX = ctx->input().mousePosition().x - contentLeft;
+        sel.caretByte = findCaretByteAtX(*ctx, strVal, measureStyle, localX);
+        if (!ctx->input().isShiftDown()) {
+            sel.selectionAnchorByte = sel.caretByte;
+        }
+        sel.selectAll = false;
+    } else if (inter.held && inter.hasBounds) {
+        const float localX = ctx->input().mousePosition().x - contentLeft;
+        sel.caretByte = findCaretByteAtX(*ctx, strVal, measureStyle, localX);
+        sel.selectAll = false;
+    }
+
+    if (inter.focused) {
+        const InputState& input = ctx->input();
+        if (input.isCtrlDown() && input.wasKeyPressed(Key::A)) {
+            sel.selectAll = true;
+            sel.selectionAnchorByte = 0;
+            sel.caretByte = strVal.size();
+        }
+        if (input.isCtrlDown() && input.wasKeyPressed(Key::C)) {
+            size_t s = 0;
+            size_t e = 0;
+            selectionBounds(sel, strVal, s, e);
+            if (e > s) {
+                ctx->writeClipboard(std::string_view(strVal.data() + s, e - s));
+            }
+        }
+        size_t s = 0;
+        size_t e = 0;
+        selectionBounds(sel, strVal, s, e);
+        if (e > s) {
+            node.hasTextSelection = true;
+            node.selectionStartX = ctx->measureText(std::string_view(strVal.data(), s), measureStyle).x;
+            node.selectionEndX = ctx->measureText(std::string_view(strVal.data(), e), measureStyle).x;
+        }
+    } else {
+        sel.selectAll = false;
+        sel.selectionAnchorByte = sel.caretByte;
+    }
+    sel.wasFocused = inter.focused;
+}
+
+void beginRichText(const Style& customStyle) {
+    Context* ctx = currentContext();
+    if (ctx != nullptr && ctx->isInsideFrame()) {
+        ctx->beginRichTextNode(customStyle);
+    }
+}
+
+void textSpan(std::string_view utf8Text, const Style& spanStyle) {
+    Context* ctx = currentContext();
+    if (ctx != nullptr && ctx->isInsideFrame()) {
+        ctx->addRichTextSpan(utf8Text, spanStyle);
+    }
+}
+
+bool textLink(std::string_view label, const Style& customStyle) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return false;
+    }
+    const uint64_t id = ctx->nextWidgetId(label);
+    const std::string_view vis = ctx->visibleLabel(label);
+    const WidgetInteraction inter = ctx->interactWidget(id, true, true);
+    const Style linkStyle = style()
+        .color(inter.hovered ? var("accent-hover") : var("accent"))
+        .textDecoration(inter.hovered ? Underline : TextDecoration::None)
+        .cursor(Pointer)
+        .mergedWith(customStyle);
+
+    if (ctx->isInsideRichText()) {
+        ctx->addRichTextSpan(vis, linkStyle, id);
+        return inter.clicked;
+    }
+
+    const NodeId btn = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Button,
+        style()
+            .padding(0)
+            .background("transparent")
+            .borderWidth(0.0f)
+            .cursor(Pointer)
+            .mergedWith(linkStyle),
+        id);
+    assignNodeInteraction(ctx->layout().node(btn), inter, true);
+    ctx->pushContainerNode(btn, id);
+    text(vis, linkStyle.pointerEvents(false));
+    ctx->popContainerNode();
+    return inter.clicked;
+}
+
+void endRichText() {
+    Context* ctx = currentContext();
+    if (ctx != nullptr && ctx->isInsideFrame()) {
+        ctx->endRichTextNode();
+    }
 }
 
 bool button(std::string_view label, const Style& customStyle, bool enabled) {
@@ -491,9 +693,21 @@ bool slider(
 
     const uint64_t containerId = ctx->nextWidgetId(label);
     const uint64_t trackKey = containerId ^ kSliderTrackKeySalt;
+    if (enabled && ctx->consumeAccessibleAction(containerId, AccessibleAction::Focus)) {
+        ctx->setFocusedWidget(trackKey, true);
+    }
     WidgetInteraction interaction = ctx->interactWidget(trackKey, true, enabled);
 
     bool hasChanged = false;
+    double a11yNumeric = 0.0;
+    if (enabled && hasValidSpan &&
+        ctx->consumeAccessibleAction(containerId, AccessibleAction::SetNumericValue, nullptr, &a11yNumeric)) {
+        const float nextVal = std::clamp(static_cast<float>(a11yNumeric), safeMin, safeMax);
+        if (std::fabs(nextVal - value) > kSliderValueEpsilon) {
+            value = nextVal;
+            hasChanged = true;
+        }
+    }
     if (enabled && hasValidSpan && interaction.held && interaction.hasBounds &&
         interaction.previousBounds.width > 1.0f) {
         const float rel = (ctx->input().mousePosition().x - interaction.previousBounds.x) /
@@ -534,7 +748,16 @@ bool slider(
         customStyle,
         containerId,
         wrapperDefaults);
-    assignNodeInteraction(ctx->layout().node(wrapperNode), interaction, enabled);
+    LayoutNode& sliderNode = ctx->layout().node(wrapperNode);
+    assignNodeInteraction(sliderNode, interaction, enabled);
+    sliderNode.a11y.roleOverride = AccessibleRole::Slider;
+    sliderNode.a11y.hasRangeValue = hasValidSpan;
+    sliderNode.a11y.minValue = static_cast<double>(safeMin);
+    sliderNode.a11y.maxValue = static_cast<double>(safeMax);
+    sliderNode.a11y.numericValue = static_cast<double>(activeValue);
+    char sliderValBuf[32]{};
+    std::snprintf(sliderValBuf, sizeof(sliderValBuf), "%.2f", activeValue);
+    sliderNode.a11y.value = sliderValBuf;
 
     if (!label.empty()) {
         static const Style headerRowStyle = style().flex(Row).justify(SpaceBetween).align(Center);
@@ -632,9 +855,14 @@ bool editTextCommon(
     float contentLeft,
     bool enabled,
     bool allowNewline,
-    bool masked) {
+    bool masked,
+    bool allowSelect = true) {
     edit.caretByte = std::min(edit.caretByte, value.size());
     edit.selectionAnchorByte = std::min(edit.selectionAnchorByte, value.size());
+    if (!allowSelect) {
+        edit.selectionAnchorByte = edit.caretByte;
+        edit.selectAll = false;
+    }
 
     auto byteAtX = [&](float localX) -> size_t {
         if (!masked) {
@@ -645,18 +873,19 @@ bool editTextCommon(
         return utf8CountBytesForMaskedOffset(value, maskedIdx);
     };
 
-    if (interaction.pressed && interaction.hasBounds && !value.empty()) {
+    if (!allowNewline && interaction.pressed && interaction.hasBounds && !value.empty()) {
         const float localClickX = ctx.input().mousePosition().x - contentLeft + edit.scrollX;
         edit.caretByte = byteAtX(localClickX);
-        if (!ctx.input().isShiftDown()) {
+        if (!allowSelect || !ctx.input().isShiftDown()) {
             edit.selectionAnchorByte = edit.caretByte;
         }
         edit.selectAll = false;
-    } else if (interaction.held && interaction.hasBounds && !value.empty()) {
+    } else if (!allowNewline && allowSelect && interaction.held && interaction.hasBounds && !value.empty()) {
         const float localDragX = ctx.input().mousePosition().x - contentLeft + edit.scrollX;
         edit.caretByte = byteAtX(localDragX);
         edit.selectAll = false;
-    } else if (interaction.pressed || (interaction.focused && !edit.wasFocused)) {
+    } else if ((!allowNewline && interaction.pressed) ||
+        (!interaction.pressed && interaction.focused && !edit.wasFocused)) {
         edit.caretByte = value.size();
         edit.selectionAnchorByte = edit.caretByte;
         edit.selectAll = false;
@@ -667,7 +896,7 @@ bool editTextCommon(
         ctx.markTextInputFocused();
         const InputState& input = ctx.input();
 
-        if (input.isCtrlDown() && input.wasKeyPressed(Key::A)) {
+        if (allowSelect && input.isCtrlDown() && input.wasKeyPressed(Key::A)) {
             edit.selectAll = !value.empty();
             edit.selectionAnchorByte = 0;
             edit.caretByte = value.size();
@@ -798,32 +1027,86 @@ bool editTextCommon(
         if (input.wasKeyPressed(Key::Left)) {
             edit.selectAll = false;
             edit.caretByte = stepUtf8Left(value, edit.caretByte);
-            if (!input.isShiftDown()) {
+            if (!allowSelect || !input.isShiftDown()) {
                 edit.selectionAnchorByte = edit.caretByte;
             }
         }
         if (input.wasKeyPressed(Key::Right)) {
             edit.selectAll = false;
             edit.caretByte = stepUtf8Right(value, edit.caretByte);
-            if (!input.isShiftDown()) {
+            if (!allowSelect || !input.isShiftDown()) {
                 edit.selectionAnchorByte = edit.caretByte;
             }
         }
         if (input.wasKeyPressed(Key::Home)) {
             edit.selectAll = false;
-            edit.caretByte = 0;
-            if (!input.isShiftDown()) {
-                edit.selectionAnchorByte = 0;
+            if (allowNewline && !input.isCtrlDown()) {
+                const size_t prevNl = edit.caretByte > 0 ? value.rfind('\n', edit.caretByte - 1) : std::string::npos;
+                edit.caretByte = prevNl == std::string::npos ? 0 : (prevNl + 1);
+            } else {
+                edit.caretByte = 0;
+            }
+            if (!allowSelect || !input.isShiftDown()) {
+                edit.selectionAnchorByte = edit.caretByte;
             }
         }
         if (input.wasKeyPressed(Key::End)) {
             edit.selectAll = false;
-            edit.caretByte = value.size();
-            if (!input.isShiftDown()) {
+            if (allowNewline && !input.isCtrlDown()) {
+                const size_t nextNl = value.find('\n', edit.caretByte);
+                edit.caretByte = nextNl == std::string::npos ? value.size() : nextNl;
+            } else {
+                edit.caretByte = value.size();
+            }
+            if (!allowSelect || !input.isShiftDown()) {
+                edit.selectionAnchorByte = edit.caretByte;
+            }
+        }
+        if (allowNewline && input.wasKeyPressed(Key::Up)) {
+            edit.selectAll = false;
+            const size_t curStart = edit.caretByte > 0
+                ? (value.rfind('\n', edit.caretByte - 1) == std::string::npos
+                    ? 0
+                    : value.rfind('\n', edit.caretByte - 1) + 1)
+                : 0;
+            if (curStart > 0) {
+                const size_t colCodepoints = utf8CountCodepointsRange(value, curStart, edit.caretByte);
+                const size_t prevEnd = curStart - 1;
+                const size_t prevStart = prevEnd > 0
+                    ? (value.rfind('\n', prevEnd - 1) == std::string::npos
+                        ? 0
+                        : value.rfind('\n', prevEnd - 1) + 1)
+                    : 0;
+                edit.caretByte = utf8AdvanceCodepointsInLine(value, prevStart, prevEnd, colCodepoints);
+            }
+            if (!allowSelect || !input.isShiftDown()) {
+                edit.selectionAnchorByte = edit.caretByte;
+            }
+        }
+        if (allowNewline && input.wasKeyPressed(Key::Down)) {
+            edit.selectAll = false;
+            const size_t curStart = edit.caretByte > 0
+                ? (value.rfind('\n', edit.caretByte - 1) == std::string::npos
+                    ? 0
+                    : value.rfind('\n', edit.caretByte - 1) + 1)
+                : 0;
+            const size_t curEnd = value.find('\n', edit.caretByte);
+            if (curEnd != std::string::npos) {
+                const size_t colCodepoints = utf8CountCodepointsRange(value, curStart, edit.caretByte);
+                const size_t nextStart = curEnd + 1;
+                const size_t nextEndRaw = value.find('\n', nextStart);
+                const size_t nextEnd = nextEndRaw == std::string::npos ? value.size() : nextEndRaw;
+                edit.caretByte = utf8AdvanceCodepointsInLine(value, nextStart, nextEnd, colCodepoints);
+            }
+            if (!allowSelect || !input.isShiftDown()) {
                 edit.selectionAnchorByte = edit.caretByte;
             }
         }
     } else {
+        edit.selectAll = false;
+        edit.selectionAnchorByte = edit.caretByte;
+    }
+    if (!allowSelect) {
         edit.selectAll = false;
         edit.selectionAnchorByte = edit.caretByte;
     }
@@ -874,8 +1157,8 @@ bool textInput(
     TextStyle measureStyle = preview.toTextStyle();
     measureStyle.wrap = false;
 
-    const float contentLeft = interaction.previousBounds.x + preview.borderWidth + preview.padding.left;
-    const bool hasChanged = editTextCommon(
+    const float contentLeft = interaction.previousBounds.x + preview.effectiveBorderLeft() + preview.padding.left;
+    bool hasChanged = editTextCommon(
         *ctx,
         interaction,
         edit,
@@ -884,9 +1167,27 @@ bool textInput(
         contentLeft,
         enabled,
         false,
-        false);
+        false,
+        preview.rare->userSelect);
+    std::string a11yText;
+    if (enabled && ctx->consumeAccessibleAction(id, AccessibleAction::SetValue, &a11yText)) {
+        if (value != a11yText) {
+            value = a11yText;
+            edit.caretByte = value.size();
+            edit.selectionAnchorByte = edit.caretByte;
+            edit.selectAll = false;
+            hasChanged = true;
+        }
+    }
 
-    const bool finalShowPlaceholder = value.empty() && !interaction.focused;
+    const std::string_view imeText = interaction.focused ? ctx->input().compositionText() : std::string_view();
+    std::string renderedText = showPlaceholder ? std::string(ctx->visibleLabel(placeholder)) : value;
+    if (!imeText.empty()) {
+        const size_t insertByte = std::min(edit.caretByte, value.size());
+        renderedText = value;
+        renderedText.insert(insertByte, imeText);
+    }
+    const bool finalShow = renderedText.empty() && !interaction.focused;
     const NodeId fieldId = ctx->layout().addNode(
         parentId,
         WidgetType::TextInput,
@@ -894,32 +1195,29 @@ bool textInput(
         id,
         fieldDefaults);
     LayoutNode& fieldNode = ctx->layout().node(fieldId);
-    fieldNode.textContent = finalShowPlaceholder ? std::string(ctx->visibleLabel(placeholder)) : value;
+    fieldNode.textContent = finalShow ? std::string(ctx->visibleLabel(placeholder)) : renderedText;
     assignNodeInteraction(fieldNode, interaction, enabled);
+    fieldNode.a11y.value = value;
 
     if (interaction.focused) {
-        const std::string_view prefix(value.data(), edit.caretByte);
-        const float caretX = ctx->measureText(prefix, measureStyle).x;
-        if (interaction.hasBounds) {
-            const float visibleContentW = std::max(
-                1.0f,
-                interaction.previousBounds.width -
-                    (preview.borderWidth * 2.0f + preview.padding.horizontal()));
-            if (caretX - edit.scrollX > visibleContentW - kCaretScrollPadding) {
-                edit.scrollX = std::max(0.0f, caretX - (visibleContentW - kCaretScrollPadding));
-            } else if (caretX < edit.scrollX) {
-                edit.scrollX = caretX;
-            }
-            const float fullTextW = ctx->measureText(value, measureStyle).x;
-            const float maxScrollX = std::max(0.0f, fullTextW - visibleContentW + kCaretScrollPadding);
-            edit.scrollX = std::clamp(edit.scrollX, 0.0f, maxScrollX);
-        } else {
-            edit.scrollX = 0.0f;
+        const size_t safeCaret = std::min(edit.caretByte, value.size());
+        const std::string_view preCaret(value.data(), safeCaret);
+        float caretX = ctx->measureText(preCaret, measureStyle).x;
+        if (!imeText.empty()) {
+            const int compCur = ctx->input().compositionCursorOffset();
+            const size_t compByte = compCur < 0
+                ? imeText.size()
+                : std::min(static_cast<size_t>(compCur), imeText.size());
+            fieldNode.hasImeComposition = true;
+            fieldNode.imeStartX = caretX;
+            fieldNode.imeEndX = caretX + ctx->measureText(imeText, measureStyle).x;
+            caretX += ctx->measureText(imeText.substr(0, compByte), measureStyle).x;
         }
+        updateHorizontalTextScroll(*ctx, edit, interaction, preview, measureStyle, caretX, renderedText);
         size_t selStart = 0;
         size_t selEnd = 0;
         selectionBounds(edit, value, selStart, selEnd);
-        if (selEnd > selStart) {
+        if (imeText.empty() && selEnd > selStart) {
             fieldNode.hasTextSelection = true;
             fieldNode.selectionStartX = ctx->measureText(std::string_view(value.data(), selStart), measureStyle).x;
             fieldNode.selectionEndX = ctx->measureText(std::string_view(value.data(), selEnd), measureStyle).x;
@@ -927,6 +1225,18 @@ bool textInput(
         fieldNode.overlay = NodeVisualOverlay::Caret;
         fieldNode.caretOffsetX = caretX;
         fieldNode.scrollOffset.x = edit.scrollX;
+        if (interaction.hasBounds) {
+            const float caretAbsX = interaction.previousBounds.x +
+                preview.effectiveBorderLeft() +
+                preview.padding.left +
+                caretX -
+                edit.scrollX;
+            const float caretAbsY = interaction.previousBounds.y +
+                preview.effectiveBorderTop() +
+                preview.padding.top;
+            const float lineH = std::max(14.0f, preview.fontSize * 1.25f);
+            ctx->setImeCursorRect(Rect(caretAbsX, caretAbsY, 2.0f, lineH));
+        }
     } else {
         edit.scrollX = 0.0f;
     }
@@ -946,8 +1256,12 @@ bool passwordInput(
 
     const uint64_t id = ctx->nextWidgetId(placeholder);
     const uint64_t toggleId = id ^ 0x50415353ULL;
+    const WidgetInteraction eyeInteract = ctx->interactWidget(toggleId, false, enabled);
     WidgetInteraction interaction = ctx->interactWidget(id, true, enabled);
     TextEditState& edit = ctx->textEditState(id);
+    if (eyeInteract.clicked && enabled) {
+        edit.revealPassword = !edit.revealPassword;
+    }
     const bool reveal = edit.revealPassword;
 
     const bool showPlaceholder = value.empty() && !interaction.focused;
@@ -979,8 +1293,8 @@ bool passwordInput(
     TextStyle measureStyle = preview.toTextStyle();
     measureStyle.wrap = false;
 
-    const float contentLeft = interaction.previousBounds.x + preview.borderWidth + preview.padding.left;
-    const bool hasChanged = editTextCommon(
+    const float contentLeft = interaction.previousBounds.x + preview.effectiveBorderLeft() + preview.padding.left;
+    bool hasChanged = editTextCommon(
         *ctx,
         interaction,
         edit,
@@ -989,7 +1303,18 @@ bool passwordInput(
         contentLeft,
         enabled,
         false,
-        !reveal);
+        !reveal,
+        preview.rare->userSelect);
+    std::string a11yPwd;
+    if (enabled && ctx->consumeAccessibleAction(id, AccessibleAction::SetValue, &a11yPwd)) {
+        if (value != a11yPwd) {
+            value = a11yPwd;
+            edit.caretByte = value.size();
+            edit.selectionAnchorByte = edit.caretByte;
+            edit.selectAll = false;
+            hasChanged = true;
+        }
+    }
 
     const std::string displayString = reveal ? value : buildMaskedText(value);
     const bool finalShowPlaceholder = value.empty() && !interaction.focused;
@@ -1002,11 +1327,16 @@ bool passwordInput(
     LayoutNode& fieldNode = ctx->layout().node(fieldId);
     fieldNode.textContent = finalShowPlaceholder ? std::string(ctx->visibleLabel(placeholder)) : displayString;
     assignNodeInteraction(fieldNode, interaction, enabled);
+    fieldNode.a11y.isPassword = !reveal;
+    if (reveal) {
+        fieldNode.a11y.value = value;
+    }
 
     if (interaction.focused) {
         const size_t prefixLen = reveal ? edit.caretByte : maskedOffsetForRawByte(value, edit.caretByte);
         const std::string_view prefix(displayString.data(), std::min(prefixLen, displayString.size()));
         const float caretX = ctx->measureText(prefix, measureStyle).x;
+        updateHorizontalTextScroll(*ctx, edit, interaction, preview, measureStyle, caretX, displayString);
         size_t selStart = 0;
         size_t selEnd = 0;
         selectionBounds(edit, value, selStart, selEnd);
@@ -1024,12 +1354,22 @@ bool passwordInput(
         fieldNode.overlay = NodeVisualOverlay::Caret;
         fieldNode.caretOffsetX = caretX;
         fieldNode.scrollOffset.x = edit.scrollX;
+        if (interaction.hasBounds) {
+            const float caretAbsX = interaction.previousBounds.x +
+                preview.effectiveBorderLeft() +
+                preview.padding.left +
+                caretX -
+                edit.scrollX;
+            const float caretAbsY = interaction.previousBounds.y +
+                preview.effectiveBorderTop() +
+                preview.padding.top;
+            const float lineH = std::max(14.0f, preview.fontSize * 1.25f);
+            ctx->setImeCursorRect(Rect(caretAbsX, caretAbsY, 2.0f, lineH));
+        }
+    } else {
+        edit.scrollX = 0.0f;
     }
 
-    const WidgetInteraction eyeInteract = ctx->interactWidget(toggleId, false, enabled);
-    if (eyeInteract.clicked && enabled) {
-        edit.revealPassword = !edit.revealPassword;
-    }
     const NodeId eyeBtn = ctx->layout().addNode(
         fieldId,
         WidgetType::Button,
@@ -1096,8 +1436,37 @@ bool textArea(
     TextStyle measureStyle = preview.toTextStyle();
     measureStyle.wrap = false;
 
-    const float contentLeft = interaction.previousBounds.x + preview.borderWidth + preview.padding.left;
-    const bool hasChanged = editTextCommon(
+    const float contentLeft = interaction.previousBounds.x + preview.effectiveBorderLeft() + preview.padding.left;
+    const float contentTop = interaction.previousBounds.y + preview.effectiveBorderTop() + preview.padding.top;
+    const float lineHeight = std::max(14.0f, measureStyle.fontSize * measureStyle.lineHeightMultiplier * 1.18f);
+
+    if (enabled && interaction.hasBounds && !value.empty() &&
+        (interaction.pressed || interaction.held)) {
+        const float relY = std::max(0.0f, ctx->input().mousePosition().y - contentTop + edit.scrollY);
+        const float relX = ctx->input().mousePosition().x - contentLeft;
+        const size_t targetLine = static_cast<size_t>(relY / lineHeight);
+        size_t lineStart = 0;
+        size_t lineIdx = 0;
+        while (lineIdx < targetLine) {
+            const size_t nl = value.find('\n', lineStart);
+            if (nl == std::string::npos) {
+                break;
+            }
+            lineStart = nl + 1;
+            lineIdx += 1;
+        }
+        const size_t nlEnd = value.find('\n', lineStart);
+        const size_t lineEnd = nlEnd == std::string::npos ? value.size() : nlEnd;
+        const std::string lineStr = value.substr(lineStart, lineEnd - lineStart);
+        const size_t localByte = findCaretByteAtX(*ctx, lineStr, measureStyle, relX);
+        edit.caretByte = lineStart + localByte;
+        if (interaction.pressed && !ctx->input().isShiftDown()) {
+            edit.selectionAnchorByte = edit.caretByte;
+        }
+        edit.selectAll = false;
+    }
+
+    bool hasChanged = editTextCommon(
         *ctx,
         interaction,
         edit,
@@ -1106,7 +1475,18 @@ bool textArea(
         contentLeft,
         enabled,
         true,
-        false);
+        false,
+        preview.rare->userSelect);
+    std::string a11yAreaText;
+    if (enabled && ctx->consumeAccessibleAction(id, AccessibleAction::SetValue, &a11yAreaText)) {
+        if (value != a11yAreaText) {
+            value = a11yAreaText;
+            edit.caretByte = value.size();
+            edit.selectionAnchorByte = edit.caretByte;
+            edit.selectAll = false;
+            hasChanged = true;
+        }
+    }
 
     const bool finalShowPlaceholder = value.empty() && !interaction.focused;
     const NodeId fieldId = ctx->layout().addNode(
@@ -1118,13 +1498,44 @@ bool textArea(
     LayoutNode& fieldNode = ctx->layout().node(fieldId);
     fieldNode.textContent = finalShowPlaceholder ? std::string(ctx->visibleLabel(placeholder)) : value;
     assignNodeInteraction(fieldNode, interaction, enabled);
+    fieldNode.a11y.multiLine = true;
+    fieldNode.a11y.value = value;
 
     if (interaction.focused) {
-        const size_t lastNl = value.rfind('\n', edit.caretByte > 0 ? edit.caretByte - 1 : 0);
-        const size_t lineStart = (edit.caretByte > 0 && lastNl != std::string::npos) ? (lastNl + 1) : 0;
+        size_t lineIdx = 0;
+        size_t lineStart = 0;
+        for (size_t i = 0; i < edit.caretByte && i < value.size(); i++) {
+            if (value[i] == '\n') {
+                lineIdx += 1;
+                lineStart = i + 1;
+            }
+        }
+        const size_t lineCountTotal = static_cast<size_t>(std::count(value.begin(), value.end(), '\n')) + 1u;
         const std::string_view linePrefix(value.data() + lineStart, edit.caretByte - lineStart);
+        const float caretX = ctx->measureText(linePrefix, measureStyle).x;
+        const float caretY = static_cast<float>(lineIdx) * lineHeight;
+        if (interaction.hasBounds) {
+            const float visibleH = std::max(
+                lineHeight,
+                interaction.previousBounds.height -
+                    (preview.effectiveBorderTop() + preview.effectiveBorderBottom() + preview.padding.vertical()));
+            if (caretY + lineHeight - edit.scrollY > visibleH) {
+                edit.scrollY = caretY + lineHeight - visibleH;
+            } else if (caretY < edit.scrollY) {
+                edit.scrollY = caretY;
+            }
+            const float maxScrollY = std::max(0.0f, static_cast<float>(lineCountTotal) * lineHeight - visibleH);
+            edit.scrollY = std::clamp(edit.scrollY, 0.0f, maxScrollY);
+        } else {
+            edit.scrollY = 0.0f;
+        }
         fieldNode.overlay = NodeVisualOverlay::Caret;
-        fieldNode.caretOffsetX = ctx->measureText(linePrefix, measureStyle).x;
+        fieldNode.caretOffsetX = caretX;
+        fieldNode.caretOffsetY = caretY;
+        fieldNode.hasExplicitCaretY = true;
+        fieldNode.scrollOffset.y = edit.scrollY;
+    } else {
+        edit.scrollY = 0.0f;
     }
     return hasChanged;
 }
@@ -1167,7 +1578,8 @@ void virtualList(
     }
 
     const float safeItemH = std::max(1.0f, itemHeight);
-    const uint64_t key = ctx->peekWidgetId(id);
+    ctx->pushId(id);
+    const uint64_t key = ctx->peekWidgetId("scroll");
     const Vec2 scroll = ctx->scrollOffsetFor(key);
     const Rect prevBounds = ctx->previousBoundsFor(key);
     const float viewH = prevBounds.height > 0.0f ? prevBounds.height : 320.0f;
@@ -1200,6 +1612,7 @@ void virtualList(
         end();
     }
     end();
+    ctx->popId();
 }
 
 void beginTable(
@@ -1243,14 +1656,20 @@ void beginTable(
         const float colW = state.columnWidths[c];
         const Style cellStyle = style()
             .width(colW)
-            .padding(8, 10)
             .flex(Row)
             .justify(SpaceBetween)
-            .align(Center)
-            .cursor(columns[c].sortable ? Pointer : CursorKind::Default);
+            .align(Center);
+        const NodeId cellNode = ctx->layout().addNode(
+            ctx->currentParentNode(),
+            WidgetType::Box,
+            cellStyle);
+        ctx->pushContainerNode(cellNode, ctx->nextWidgetId("hdrCell"));
 
         const uint64_t hdrId = ctx->nextWidgetId(columns[c].title);
-        const WidgetInteraction hdrInt = ctx->interactWidget(hdrId, columns[c].sortable, true);
+        const WidgetInteraction hdrInt = ctx->interactWidget(
+            hdrId,
+            columns[c].sortable,
+            columns[c].sortable);
         if (columns[c].sortable && hdrInt.clicked) {
             if (state.sortColumn == static_cast<int>(c)) {
                 state.sortAscending = !state.sortAscending;
@@ -1259,16 +1678,29 @@ void beginTable(
                 state.sortAscending = true;
             }
         }
-        const NodeId hdrNode = ctx->layout().addNode(ctx->currentParentNode(), WidgetType::Box, cellStyle, hdrId);
-        assignNodeInteraction(ctx->layout().node(hdrNode), hdrInt, true);
+        const Style titleBtnStyle = style()
+            .grow(1.0f)
+            .padding(8, 10)
+            .flex(Row)
+            .justify(SpaceBetween)
+            .align(Center)
+            .cursor(columns[c].sortable ? Pointer : CursorKind::Default);
+        const NodeId hdrNode = ctx->layout().addNode(
+            ctx->currentParentNode(),
+            WidgetType::Box,
+            titleBtnStyle,
+            hdrId);
+        assignNodeInteraction(ctx->layout().node(hdrNode), hdrInt, columns[c].sortable);
         ctx->pushContainerNode(hdrNode, hdrId);
-        text(columns[c].title, style().fontSize(13).fontWeight(600));
+        text(columns[c].title, style().fontSize(13).fontWeight(600).pointerEvents(false));
         if (columns[c].sortable && state.sortColumn == static_cast<int>(c)) {
             icon(
                 state.sortAscending ? IconKind::SortAsc : IconKind::SortDesc,
                 14.0f,
-                style().color(var("accent")));
+                style().color(var("accent")).pointerEvents(false));
         }
+        ctx->popContainerNode();
+
         if (columns[c].resizable) {
             const uint64_t resId = ctx->nextWidgetId("colResize");
             const WidgetInteraction resInt = ctx->interactWidget(resId, false, true);
@@ -1340,6 +1772,146 @@ void endTable() {
     }
 }
 
+bool TableState::isRowSelected(size_t row) const {
+    return std::find(selectedRows.begin(), selectedRows.end(), row) != selectedRows.end();
+}
+
+void TableState::selectRow(size_t row, bool multiSelect, bool rangeSelect) {
+    if (rangeSelect && selectionAnchorRow >= 0) {
+        if (!multiSelect) {
+            selectedRows.clear();
+        }
+        const size_t lo = std::min(static_cast<size_t>(selectionAnchorRow), row);
+        const size_t hi = std::max(static_cast<size_t>(selectionAnchorRow), row);
+        for (size_t r = lo; r <= hi; r++) {
+            if (!isRowSelected(r)) {
+                selectedRows.push_back(r);
+            }
+        }
+        focusedRow = static_cast<int>(row);
+        return;
+    }
+    if (!multiSelect) {
+        selectedRows.clear();
+    }
+    const auto it = std::find(selectedRows.begin(), selectedRows.end(), row);
+    if (multiSelect && it != selectedRows.end()) {
+        selectedRows.erase(it);
+    } else if (it == selectedRows.end()) {
+        selectedRows.push_back(row);
+    }
+    selectionAnchorRow = static_cast<int>(row);
+    focusedRow = static_cast<int>(row);
+}
+
+void virtualTable(
+    std::string_view id,
+    std::span<const TableColumn> columns,
+    TableState& state,
+    size_t rowCount,
+    float rowHeight,
+    const std::function<void(size_t rowIndex, bool selected)>& renderRowCells,
+    const Style& customStyle) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+
+    beginTable(id, columns, state, customStyle);
+    const NodeId scrollNode = ctx->currentParentNode();
+    const uint64_t scrollKey = scrollNode != kInvalidNode
+        ? ctx->layout().node(scrollNode).stableKey
+        : 0;
+    const Vec2 scroll = ctx->scrollOffsetFor(scrollKey);
+    const Rect prevBounds = ctx->previousBoundsFor(scrollKey);
+    const float viewH = prevBounds.height > 40.0f ? prevBounds.height - 34.0f : 280.0f;
+    const float safeRowH = std::max(20.0f, rowHeight);
+
+    const size_t firstVisible = rowCount > 0
+        ? std::min(rowCount - 1, static_cast<size_t>(std::max(0.0f, std::floor(scroll.y / safeRowH))))
+        : 0;
+    const size_t visibleSpan = static_cast<size_t>(std::ceil(viewH / safeRowH)) + 2;
+    const size_t endVisible = rowCount > 0
+        ? std::min(rowCount, firstVisible + visibleSpan)
+        : 0;
+
+    PopupRuntimeState& tableFocusState = ctx->popupState(scrollKey);
+    const bool tableFocused = ctx->focusedWidget() != 0 &&
+        tableFocusState.activeChildId == ctx->focusedWidget();
+    if (tableFocused && rowCount > 0 && state.focusedRow >= 0) {
+        int nextRow = state.focusedRow;
+        if (ctx->input().wasKeyPressed(Key::Down)) {
+            nextRow = std::min(static_cast<int>(rowCount) - 1, nextRow + 1);
+        } else if (ctx->input().wasKeyPressed(Key::Up)) {
+            nextRow = std::max(0, nextRow - 1);
+        } else if (ctx->input().wasKeyPressed(Key::End)) {
+            nextRow = static_cast<int>(rowCount) - 1;
+        } else if (ctx->input().wasKeyPressed(Key::Home)) {
+            nextRow = 0;
+        }
+        if (nextRow != state.focusedRow) {
+            state.selectRow(
+                static_cast<size_t>(nextRow),
+                ctx->input().isCtrlDown(),
+                ctx->input().isShiftDown());
+        }
+    }
+
+    const float topSpacerH = static_cast<float>(firstVisible) * safeRowH;
+    const float bottomSpacerH = static_cast<float>(rowCount - endVisible) * safeRowH;
+
+    if (topSpacerH > 0.0f) {
+        box(style().width(percent(100)).height(topSpacerH).shrink(0.0f));
+        end();
+    }
+
+    bool anyRowFocused = false;
+    for (size_t i = firstVisible; i < endVisible; i++) {
+        ctx->pushId(static_cast<uint64_t>(i));
+        const uint64_t rowId = ctx->nextWidgetId("##vtRow");
+        const WidgetInteraction rowInt = ctx->interactWidget(rowId, true, true);
+        if (rowInt.focused) {
+            tableFocusState.activeChildId = rowId;
+            anyRowFocused = true;
+        }
+        if (rowInt.clicked) {
+            state.selectRow(i, ctx->input().isCtrlDown(), ctx->input().isShiftDown());
+        }
+        const bool selected = state.isRowSelected(i);
+        const Style rowStyle = style()
+            .height(safeRowH)
+            .shrink(0.0f)
+            .flex(Row)
+            .align(Center)
+            .cursor(Pointer)
+            .background(selected ? var("accent-muted") : ColorSpec("transparent"))
+            .hover(style().background(selected
+                ? ColorSpec(var("accent-muted"))
+                : ColorSpec(rgba(255, 255, 255, 0.04f))));
+        const NodeId rowNode = ctx->layout().addNode(
+            ctx->currentParentNode(),
+            WidgetType::Box,
+            rowStyle,
+            rowId);
+        assignNodeInteraction(ctx->layout().node(rowNode), rowInt, true, selected);
+        ctx->pushContainerNode(rowNode, rowId);
+        if (renderRowCells) {
+            renderRowCells(i, selected);
+        }
+        ctx->popContainerNode();
+        ctx->popId();
+    }
+    if (!anyRowFocused && ctx->focusedWidget() != tableFocusState.activeChildId) {
+        tableFocusState.activeChildId = 0;
+    }
+
+    if (bottomSpacerH > 0.0f) {
+        box(style().width(percent(100)).height(bottomSpacerH).shrink(0.0f));
+        end();
+    }
+    endTable();
+}
+
 void image(TextureId textureId, const Vec2& size, const Style& customStyle) {
     Context* ctx = currentContext();
     if (ctx == nullptr || !ctx->isInsideFrame()) {
@@ -1357,6 +1929,33 @@ void image(TextureId textureId, const Vec2& size, const Style& customStyle) {
     LayoutNode& imgNode = ctx->layout().node(imgId);
     imgNode.imageTexture = textureId;
     imgNode.intrinsicContentSize = size;
+}
+
+void image(std::string_view filePath, const Vec2& size, const Style& customStyle) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+
+    const CachedImageTexture tex = ctx->loadImageTexture(filePath);
+    const Vec2 resolvedSize(
+        size.x > 0.0f ? size.x : tex.size.x,
+        size.y > 0.0f ? size.y : tex.size.y);
+    image(tex.textureId, resolvedSize, customStyle);
+}
+
+CachedImageTexture loadImage(std::string_view filePath) {
+    Context* ctx = currentContext();
+    return ctx != nullptr ? ctx->loadImageTexture(filePath) : CachedImageTexture{};
+}
+
+CachedImageTexture loadImageFromMemory(
+    std::string_view cacheKey,
+    std::span<const uint8_t> encodedBytes) {
+    Context* ctx = currentContext();
+    return ctx != nullptr
+        ? ctx->loadImageTextureFromMemory(cacheKey, encodedBytes)
+        : CachedImageTexture{};
 }
 
 void separator(const Style& customStyle) {
@@ -1455,6 +2054,54 @@ void svgIcon(
     node.svgViewBox = viewBoxSize;
 }
 
+void svgImage(
+    std::string_view filePath,
+    const Vec2& size,
+    const Style& customStyle) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+    const uint64_t docKey = ctx->loadSvgDocument(filePath);
+    const SvgDocumentData* doc = ctx->findSvgDocument(docKey);
+    const float w = size.x > 0.0f ? size.x : (doc != nullptr ? doc->viewBoxWidth : 24.0f);
+    const float h = size.y > 0.0f ? size.y : (doc != nullptr ? doc->viewBoxHeight : 24.0f);
+    const uint64_t id = ctx->nextWidgetId("svgImage");
+    const NodeId nodeId = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Box,
+        customStyle,
+        id,
+        style().width(w).height(h).shrink(0.0f));
+    LayoutNode& node = ctx->layout().node(nodeId);
+    node.overlay = NodeVisualOverlay::Icon;
+    node.svgDocKey = docKey;
+}
+
+void svgImageFromMemory(
+    std::string_view svgXml,
+    const Vec2& size,
+    const Style& customStyle) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+    const uint64_t docKey = ctx->loadSvgDocumentFromMemory(svgXml);
+    const SvgDocumentData* doc = ctx->findSvgDocument(docKey);
+    const float w = size.x > 0.0f ? size.x : (doc != nullptr ? doc->viewBoxWidth : 24.0f);
+    const float h = size.y > 0.0f ? size.y : (doc != nullptr ? doc->viewBoxHeight : 24.0f);
+    const uint64_t id = ctx->nextWidgetId("svgMemory");
+    const NodeId nodeId = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Box,
+        customStyle,
+        id,
+        style().width(w).height(h).shrink(0.0f));
+    LayoutNode& node = ctx->layout().node(nodeId);
+    node.overlay = NodeVisualOverlay::Icon;
+    node.svgDocKey = docKey;
+}
+
 void iconGlyph(
     std::string_view fontFamily,
     uint32_t codepoint,
@@ -1515,6 +2162,7 @@ bool iconButton(IconKind kind, const Style& customStyle, bool enabled) {
 
     const Style defaults = defaultButtonStyle()
         .padding(8)
+        .flex(Row)
         .align(Center)
         .justify(Center);
     const NodeId btnId = ctx->layout().addNode(
@@ -1730,21 +2378,20 @@ bool beginModal(std::string_view id, bool& open, const Style& customStyle) {
         return false;
     }
 
-    ctx->pushOverlay();
-    ctx->pushFocusScope(true);
-
     const uint64_t modalId = ctx->nextWidgetId(id);
     const uint64_t backdropId = modalId ^ 0x424B4450ULL;
     const Rect cardPrevBounds = ctx->previousBoundsFor(modalId);
     const Vec2 mouse = ctx->input().mousePosition();
     if (ctx->input().wasMousePressed() &&
         !cardPrevBounds.isEmpty() &&
-        !cardPrevBounds.contains(mouse)) {
+        !cardPrevBounds.contains(mouse) &&
+        !ctx->isOccludedByOverlayAbove(modalId)) {
         open = false;
-        ctx->popFocusScope();
-        ctx->popOverlay();
         return false;
     }
+
+    ctx->pushOverlay();
+    ctx->pushFocusScope(true);
 
     const Vec2 vp = ctx->viewportSize();
     const Style backdropStyle = style()
@@ -1783,6 +2430,7 @@ bool beginModal(std::string_view id, bool& open, const Style& customStyle) {
         customStyle,
         modalId,
         cardDefaults);
+    ctx->layout().node(cardNode).a11y.roleOverride = AccessibleRole::Dialog;
     ctx->pushContainerNode(cardNode, modalId);
 
     const std::string_view title = ctx->visibleLabel(id);
@@ -1819,20 +2467,19 @@ bool beginDrawer(std::string_view id, bool& open, DrawerSide side, const Style& 
         return false;
     }
 
-    ctx->pushOverlay();
-    ctx->pushFocusScope(true);
-
     const uint64_t drawerId = ctx->nextWidgetId(id);
     const uint64_t backdropId = drawerId ^ 0x44525742ULL;
     const Rect panelPrev = ctx->previousBoundsFor(drawerId);
     if (ctx->input().wasMousePressed() &&
         !panelPrev.isEmpty() &&
-        !panelPrev.contains(ctx->input().mousePosition())) {
+        !panelPrev.contains(ctx->input().mousePosition()) &&
+        !ctx->isOccludedByOverlayAbove(drawerId)) {
         open = false;
-        ctx->popFocusScope();
-        ctx->popOverlay();
         return false;
     }
+
+    ctx->pushOverlay();
+    ctx->pushFocusScope(true);
 
     const Vec2 vp = ctx->viewportSize();
     const NodeId backdropNode = ctx->layout().addNode(
@@ -1896,6 +2543,10 @@ void endDrawer() {
     endModal();
 }
 
+namespace {
+thread_local std::vector<uint64_t> gActiveContextMenuIds;
+}
+
 bool beginContextMenu(std::string_view id, const Style& customStyle) {
     Context* ctx = currentContext();
     if (ctx == nullptr || !ctx->isInsideFrame()) {
@@ -1909,6 +2560,7 @@ bool beginContextMenu(std::string_view id, const Style& customStyle) {
 
     if (!targetBounds.isEmpty() &&
         targetBounds.contains(mouse) &&
+        ctx->isWidgetUnobstructedAtMouse(ctx->lastWidgetId()) &&
         ctx->input().wasMousePressed(MouseButton::Right)) {
         menu.open = true;
         menu.anchorPos = mouse;
@@ -1922,11 +2574,13 @@ bool beginContextMenu(std::string_view id, const Style& customStyle) {
     if (ctx->input().wasKeyPressed(Key::Escape) ||
         (ctx->input().wasMousePressed(MouseButton::Left) &&
             !menuBounds.isEmpty() &&
-            !menuBounds.contains(mouse))) {
+            !menuBounds.contains(mouse) &&
+            !ctx->isOccludedByOverlayAbove(menuId))) {
         menu.open = false;
         return false;
     }
 
+    gActiveContextMenuIds.push_back(menuId);
     ctx->pushOverlay();
     ctx->pushId(menuId);
     const Vec2 vp = ctx->viewportSize();
@@ -1956,7 +2610,321 @@ bool beginContextMenu(std::string_view id, const Style& customStyle) {
     return true;
 }
 
-bool menuItem(std::string_view label, std::string_view shortcutText, bool enabled) {
+namespace {
+struct MenuBarRuntime {
+    uint64_t barId = 0;
+    uint64_t activeMenuId = 0;
+    uint64_t frameIndex = 0;
+    std::vector<uint64_t> openSubMenuIds;
+};
+
+struct ActiveMenuScope {
+    uint64_t menuId = 0;
+    uint64_t activeSubMenuId = 0;
+    bool isSubMenu = false;
+};
+
+thread_local std::vector<MenuBarRuntime> gMenuBarRuntimes;
+thread_local std::vector<ActiveMenuScope> gActiveMenuScopes;
+thread_local uint64_t gPrevMenuFrame = 0;
+thread_local std::vector<uint64_t> gPrevMenuPopups;
+thread_local std::vector<uint64_t> gCurMenuPopups;
+
+bool isPointInAnyOpenMenu(Context& ctx, const Vec2& point) {
+    for (uint64_t popupId : gPrevMenuPopups) {
+        const Rect b = ctx.previousBoundsFor(popupId);
+        if (!b.isEmpty() && b.contains(point)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void closeAllActiveMenus(Context& ctx) {
+    for (const ActiveMenuScope& scope : gActiveMenuScopes) {
+        ctx.popupState(scope.menuId).open = false;
+    }
+    for (uint64_t ctxMenuId : gActiveContextMenuIds) {
+        ctx.popupState(ctxMenuId).open = false;
+    }
+    for (MenuBarRuntime& bar : gMenuBarRuntimes) {
+        ctx.popupState(bar.barId).activeChildId = 0;
+        bar.activeMenuId = 0;
+    }
+}
+}
+
+bool beginMenuBar(const Style& customStyle) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return false;
+    }
+    if (gPrevMenuFrame != ctx->frameIndex()) {
+        gPrevMenuFrame = ctx->frameIndex();
+        gPrevMenuPopups = std::move(gCurMenuPopups);
+        gCurMenuPopups.clear();
+    }
+
+    const uint64_t barId = ctx->nextWidgetId("##HoloMenuBar");
+    const PopupRuntimeState& barState = ctx->popupState(barId);
+    const Style defaults = style()
+        .width(percent(100))
+        .height(30)
+        .padding(2, 6)
+        .background(var("surface"))
+        .borderBottom(1.0f, var("border"))
+        .flex(Row)
+        .align(Center)
+        .gap(2);
+    const NodeId barNode = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Box,
+        customStyle,
+        barId,
+        defaults);
+    ctx->pushContainerNode(barNode, barId);
+    gMenuBarRuntimes.push_back(MenuBarRuntime{barId, barState.activeChildId, ctx->frameIndex(), {}});
+    return true;
+}
+
+void endMenuBar() {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+    if (!gMenuBarRuntimes.empty()) {
+        gMenuBarRuntimes.pop_back();
+    }
+    end();
+}
+
+bool beginMenu(std::string_view label, bool enabled) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame() || gMenuBarRuntimes.empty()) {
+        return false;
+    }
+
+    MenuBarRuntime& bar = gMenuBarRuntimes.back();
+    const uint64_t id = ctx->nextWidgetId(label);
+    const uint64_t menuId = id ^ 0x4D454E55ULL;
+    const WidgetInteraction inter = ctx->interactWidget(id, true, enabled);
+
+    PopupRuntimeState& barPopup = ctx->popupState(bar.barId);
+    if (inter.clicked && enabled) {
+        barPopup.activeChildId = (barPopup.activeChildId == menuId) ? 0 : menuId;
+        bar.activeMenuId = barPopup.activeChildId;
+    } else if (enabled && barPopup.activeChildId != 0 && barPopup.activeChildId != menuId && inter.hovered) {
+        barPopup.activeChildId = menuId;
+        bar.activeMenuId = menuId;
+    }
+
+    const bool isOpen = enabled && barPopup.activeChildId == menuId;
+    const Style itemStyle = style()
+        .height(24)
+        .padding(3, 10)
+        .radius(5)
+        .background(isOpen ? var("surface-elevated") : ColorSpec("transparent"))
+        .flex(Row)
+        .align(Center)
+        .cursor(enabled ? Pointer : CursorKind::Default)
+        .hover(style().background(var("surface-elevated")))
+        .disabled(style().opacity(kDisabledOpacity));
+
+    const NodeId btn = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Button,
+        itemStyle,
+        id);
+    assignNodeInteraction(ctx->layout().node(btn), inter, enabled);
+    ctx->pushContainerNode(btn, id);
+    text(ctx->visibleLabel(label), style().fontSize(13).color(var("text")).pointerEvents(false));
+    ctx->popContainerNode();
+
+    if (!isOpen) {
+        return false;
+    }
+
+    const Vec2 mouse = ctx->input().mousePosition();
+    if (ctx->input().wasKeyPressed(Key::Escape) ||
+        (ctx->input().wasMousePressed(MouseButton::Left) &&
+            !inter.hovered &&
+            !isPointInAnyOpenMenu(*ctx, mouse))) {
+        barPopup.activeChildId = 0;
+        bar.activeMenuId = 0;
+        return false;
+    }
+
+    gCurMenuPopups.push_back(menuId);
+    ctx->pushOverlay();
+    ctx->pushId(menuId);
+    const Rect anchor = inter.hasBounds ? inter.previousBounds : Rect(8.0f, 32.0f, 80.0f, 24.0f);
+    const Vec2 vp = ctx->viewportSize();
+    const float w = 210.0f;
+    const float x = std::clamp(anchor.x, 4.0f, std::max(4.0f, vp.x - w - 4.0f));
+    const float y = std::clamp(anchor.y + anchor.height + 2.0f, 4.0f, std::max(4.0f, vp.y - 60.0f));
+
+    const Style panelStyle = style()
+        .position(Absolute)
+        .left(x)
+        .top(y)
+        .width(w)
+        .padding(5)
+        .radius(8)
+        .background(var("surface-elevated"))
+        .border(1, var("border"))
+        .flex(Column)
+        .gap(2)
+        .shadow(0.0f, 12.0f, 26.0f, rgba(0, 0, 0, 0.45f));
+    const NodeId panel = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Box,
+        panelStyle,
+        menuId);
+    ctx->pushContainerNode(panel, menuId);
+    gActiveMenuScopes.push_back(ActiveMenuScope{menuId, 0, false});
+    return true;
+}
+
+void endMenu() {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+    if (!gActiveMenuScopes.empty()) {
+        gActiveMenuScopes.pop_back();
+    }
+    end();
+    ctx->popId();
+    ctx->popOverlay();
+}
+
+bool beginSubMenu(std::string_view label, bool enabled) {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return false;
+    }
+
+    const uint64_t id = ctx->nextWidgetId(label);
+    const uint64_t subId = id ^ 0x5355424DULL;
+    const WidgetInteraction inter = ctx->interactWidget(id, true, enabled);
+    PopupRuntimeState& subState = ctx->popupState(subId);
+
+    const Style rowStyle = style()
+        .padding(7, 10)
+        .radius(6)
+        .flex(Row)
+        .justify(SpaceBetween)
+        .align(Center)
+        .cursor(enabled ? Pointer : CursorKind::Default)
+        .background(subState.open ? var("accent-muted") : ColorSpec("transparent"))
+        .hover(style().background(var("accent")).color("#ffffff"))
+        .disabled(style().opacity(kDisabledOpacity));
+    const NodeId rowNode = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Button,
+        rowStyle,
+        id);
+    assignNodeInteraction(ctx->layout().node(rowNode), inter, enabled);
+    ctx->pushContainerNode(rowNode, id);
+    text(ctx->visibleLabel(label), style().fontSize(13).pointerEvents(false));
+    icon(IconKind::ChevronRight, 13.0f, style().color(var("text-muted")).pointerEvents(false));
+    ctx->popContainerNode();
+
+    const Rect subBounds = ctx->previousBoundsFor(subId);
+    const Vec2 mouse = ctx->input().mousePosition();
+    const bool insideSubBounds = !subBounds.isEmpty() && subBounds.contains(mouse);
+    if (!enabled) {
+        subState.open = false;
+        return false;
+    }
+    if (inter.hovered || (inter.focused && ctx->input().wasKeyPressed(Key::Right))) {
+        subState.open = true;
+    } else if (subState.open) {
+        if (ctx->input().wasKeyPressed(Key::Escape) ||
+            (inter.focused && ctx->input().wasKeyPressed(Key::Left))) {
+            subState.open = false;
+        } else if (!inter.hovered && !insideSubBounds &&
+            ctx->input().wasMousePressed(MouseButton::Left) &&
+            !isPointInAnyOpenMenu(*ctx, mouse)) {
+            subState.open = false;
+        } else if (!inter.hovered && !insideSubBounds) {
+            subState.hoverSeconds += ctx->deltaTime();
+            if (subState.hoverSeconds > 0.25f) {
+                subState.open = false;
+            }
+        } else {
+            subState.hoverSeconds = 0.0f;
+        }
+    }
+
+    if (!subState.open) {
+        return false;
+    }
+
+    gCurMenuPopups.push_back(subId);
+    ctx->pushOverlay();
+    ctx->pushId(subId);
+    const Rect anchor = inter.hasBounds ? inter.previousBounds : Rect(100.0f, 100.0f, 180.0f, 28.0f);
+    const Vec2 vp = ctx->viewportSize();
+    const float w = 200.0f;
+    float x = anchor.x + anchor.width - 2.0f;
+    if (x + w + 8.0f > vp.x && anchor.x - w >= 4.0f) {
+        x = anchor.x - w + 2.0f;
+    }
+    x = std::clamp(x, 4.0f, std::max(4.0f, vp.x - w - 4.0f));
+    const float y = std::clamp(anchor.y - 4.0f, 4.0f, std::max(4.0f, vp.y - 80.0f));
+
+    const Style panelStyle = style()
+        .position(Absolute)
+        .left(x)
+        .top(y)
+        .width(w)
+        .padding(5)
+        .radius(8)
+        .background(var("surface-elevated"))
+        .border(1, var("border"))
+        .flex(Column)
+        .gap(2)
+        .shadow(0.0f, 12.0f, 26.0f, rgba(0, 0, 0, 0.45f));
+    const NodeId panel = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Box,
+        panelStyle,
+        subId);
+    ctx->pushContainerNode(panel, subId);
+    gActiveMenuScopes.push_back(ActiveMenuScope{subId, 0, true});
+    return true;
+}
+
+void endSubMenu() {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+    if (!gActiveMenuScopes.empty()) {
+        gActiveMenuScopes.pop_back();
+    }
+    end();
+    ctx->popId();
+    ctx->popOverlay();
+}
+
+void menuSeparator() {
+    Context* ctx = currentContext();
+    if (ctx == nullptr || !ctx->isInsideFrame()) {
+        return;
+    }
+    (void)ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Box,
+        style().width(percent(100)).height(1.0f).margin(4, 2).background(var("border")));
+}
+
+bool menuItem(
+    std::string_view label,
+    std::string_view shortcutText,
+    bool* checked,
+    bool enabled) {
     Context* ctx = currentContext();
     if (ctx == nullptr || !ctx->isInsideFrame()) {
         return false;
@@ -1973,26 +2941,59 @@ bool menuItem(std::string_view label, std::string_view shortcutText, bool enable
         .cursor(enabled ? Pointer : CursorKind::Default)
         .hover(style().background(var("accent")).color("#ffffff"))
         .disabled(style().opacity(kDisabledOpacity));
-    const NodeId rowNode = ctx->layout().addNode(ctx->currentParentNode(), WidgetType::Button, itemStyle, id);
-    assignNodeInteraction(ctx->layout().node(rowNode), inter, enabled);
+    const NodeId rowNode = ctx->layout().addNode(
+        ctx->currentParentNode(),
+        WidgetType::Button,
+        itemStyle,
+        id);
+    LayoutNode& menuItemNode = ctx->layout().node(rowNode);
+    assignNodeInteraction(menuItemNode, inter, enabled);
+    menuItemNode.a11y.roleOverride = AccessibleRole::MenuItem;
+    if (checked != nullptr) {
+        menuItemNode.a11y.hasToggleState = true;
+        menuItemNode.flags.checked = *checked;
+    }
     ctx->pushContainerNode(rowNode, id);
+    box(style().flex(Row).align(Center).gap(6).pointerEvents(false));
+    if (checked != nullptr) {
+        if (*checked) {
+            icon(IconKind::Check, 13.0f, style().color(var("accent")).pointerEvents(false));
+        } else {
+            box(style().width(13.0f).height(13.0f).pointerEvents(false));
+            end();
+        }
+    }
     text(ctx->visibleLabel(label), style().fontSize(13).pointerEvents(false));
+    end();
     if (!shortcutText.empty()) {
         text(shortcutText, style().fontSize(12).color(var("text-muted")).pointerEvents(false));
     }
     ctx->popContainerNode();
 
-    if (inter.clicked && ctx->currentParentNode() != kInvalidNode) {
-        const uint64_t menuKey = ctx->layout().node(ctx->currentParentNode()).stableKey;
-        ctx->popupState(menuKey).open = false;
+    if (inter.clicked && inter.enabled) {
+        if (checked != nullptr) {
+            *checked = !*checked;
+        }
+        if (ctx->currentParentNode() != kInvalidNode) {
+            const uint64_t menuKey = ctx->layout().node(ctx->currentParentNode()).stableKey;
+            ctx->popupState(menuKey).open = false;
+        }
+        closeAllActiveMenus(*ctx);
     }
     return inter.clicked;
+}
+
+bool menuItem(std::string_view label, std::string_view shortcutText, bool enabled) {
+    return menuItem(label, shortcutText, nullptr, enabled);
 }
 
 void endContextMenu() {
     Context* ctx = currentContext();
     if (ctx == nullptr || !ctx->isInsideFrame()) {
         return;
+    }
+    if (!gActiveContextMenuIds.empty()) {
+        gActiveContextMenuIds.pop_back();
     }
     end();
     ctx->popId();
@@ -2010,11 +3011,118 @@ void toast(
     }
 }
 
+void toastInfo(std::string_view title, std::string_view message, float durationSeconds) {
+    toast(title, message, ToastVariant::Info, durationSeconds);
+}
+
+void toastSuccess(std::string_view title, std::string_view message, float durationSeconds) {
+    toast(title, message, ToastVariant::Success, durationSeconds);
+}
+
+void toastWarning(std::string_view title, std::string_view message, float durationSeconds) {
+    toast(title, message, ToastVariant::Warning, durationSeconds);
+}
+
+void toastError(std::string_view title, std::string_view message, float durationSeconds) {
+    toast(title, message, ToastVariant::Error, durationSeconds);
+}
+
 void setToastPosition(ToastPosition position) {
     Context* ctx = currentContext();
     if (ctx != nullptr) {
         ctx->setToastPosition(position);
     }
+}
+
+void pushDisabled(bool disabled) {
+    if (Context* ctx = currentContext()) {
+        ctx->pushDisabled(disabled);
+    }
+}
+
+void popDisabled() {
+    if (Context* ctx = currentContext()) {
+        ctx->popDisabled();
+    }
+}
+
+bool wasLastHovered() {
+    Context* ctx = currentContext();
+    return ctx != nullptr && ctx->wasLastWidgetHovered();
+}
+
+Rect lastWidgetBounds() {
+    Context* ctx = currentContext();
+    return ctx != nullptr ? ctx->lastWidgetBounds() : Rect();
+}
+
+void setCursor(CursorKind cursor) {
+    if (Context* ctx = currentContext()) {
+        ctx->setActiveCursor(cursor);
+    }
+}
+
+void keyValueRow(std::string_view label, std::string_view value, const Style& customStyle) {
+    box(style()
+        .width(percent(100))
+        .flex(Row)
+        .justify(SpaceBetween)
+        .align(Center)
+        .gap(8)
+        .padding(3, 0)
+        .mergedWith(customStyle));
+    text(label, style().fontSize(13).color(var("text-muted")));
+    text(value, style().fontSize(13).fontWeight(500).color(var("text")).userSelect(true));
+    end();
+}
+
+void beginSection(std::string_view title, const Style& customStyle) {
+    box(style()
+        .width(percent(100))
+        .padding(12)
+        .radius(var("radius"))
+        .background(var("surface"))
+        .border(1.0f, var("border"))
+        .flex(Column)
+        .gap(8)
+        .mergedWith(customStyle));
+    if (!title.empty()) {
+        text(title, style().fontSize(13).fontWeight(600).color(var("text")));
+    }
+}
+
+void endSection() {
+    end();
+}
+
+bool confirmDialog(
+    std::string_view id,
+    bool& open,
+    std::string_view title,
+    std::string_view message,
+    std::string_view confirmLabel,
+    std::string_view cancelLabel) {
+    if (!beginModal(id, open, style().width(clamp(300, percent(75), 440)).gap(12))) {
+        return false;
+    }
+    if (!title.empty()) {
+        text(title, style().fontSize(16).fontWeight(600).color(var("text")));
+    }
+    if (!message.empty()) {
+        text(message, style().fontSize(14).color(var("text-muted")).wrap(true));
+    }
+    bool confirmed = false;
+    box(style().width(percent(100)).flex(Row).justify(End).gap(8));
+    if (button(cancelLabel, style().background(var("surface-elevated")))) {
+        open = false;
+    }
+    if (button(confirmLabel, style().background(var("accent")).color("#ffffff"))) {
+        confirmed = true;
+        open = false;
+    }
+    end();
+    endModal();
+    return confirmed;
 }
 
 bool beginDragSource(
@@ -2070,5 +3178,133 @@ bool acceptDropTarget(std::string_view type, std::string& outData) {
         return true;
     }
     return false;
+}
+
+bool loadFont(std::string_view familyName, std::string_view filePath, int weight, bool italic) {
+    Context* ctx = currentContext();
+    return ctx != nullptr && ctx->loadFontFromFile(familyName, filePath, weight, italic);
+}
+
+bool loadFontFromMemory(
+    std::string_view familyName,
+    std::span<const uint8_t> ttfBytes,
+    int weight,
+    bool italic) {
+    Context* ctx = currentContext();
+    return ctx != nullptr && ctx->loadFontFromMemory(familyName, ttfBytes, weight, italic);
+}
+
+bool setDefaultFont(std::string_view familyName) {
+    Context* ctx = currentContext();
+    return ctx != nullptr && ctx->setDefaultFont(familyName);
+}
+
+bool addFallbackFont(std::string_view familyName) {
+    Context* ctx = currentContext();
+    return ctx != nullptr && ctx->addFallbackFont(familyName);
+}
+
+bool loadSystemDefaultFont() {
+    Context* ctx = currentContext();
+    return ctx != nullptr && ctx->loadSystemDefaultFont();
+}
+
+void bindNativeWindow(void* nativeWindowHandle, bool attachPlatformHook) {
+    if (Context* ctx = currentContext()) {
+        ctx->bindNativeWindow(nativeWindowHandle, attachPlatformHook);
+    }
+}
+
+void setTitleBarVisible(bool visible) {
+    if (Context* ctx = currentContext()) {
+        ctx->setTitleBarVisible(visible);
+    }
+}
+
+bool isTitleBarVisible() {
+    Context* ctx = currentContext();
+    return ctx == nullptr || ctx->isTitleBarVisible();
+}
+
+void setWindowAppearance(
+    WindowBackdrop backdrop,
+    bool darkTitleBar,
+    bool roundedCorners) {
+    if (Context* ctx = currentContext()) {
+        ctx->setWindowAppearance(backdrop, darkTitleBar, roundedCorners);
+    }
+}
+
+void setWindowCallbacks(WindowCallbacks callbacks) {
+    if (Context* ctx = currentContext()) {
+        ctx->setWindowCallbacks(std::move(callbacks));
+    }
+}
+
+void setPlatformCallbacks(PlatformCallbacks callbacks) {
+    if (Context* ctx = currentContext()) {
+        ctx->setPlatformCallbacks(std::move(callbacks));
+    }
+}
+
+void setPopupWindowCallbacks(PopupWindowCallbacks callbacks) {
+    if (Context* ctx = currentContext()) {
+        ctx->setPopupWindowCallbacks(std::move(callbacks));
+    }
+}
+
+void minimizeWindow() {
+    if (Context* ctx = currentContext()) {
+        ctx->minimizeWindow();
+    }
+}
+
+void toggleMaximizeWindow() {
+    if (Context* ctx = currentContext()) {
+        ctx->toggleMaximizeWindow();
+    }
+}
+
+void closeWindow() {
+    if (Context* ctx = currentContext()) {
+        ctx->closeWindow();
+    }
+}
+
+void startWindowDrag() {
+    if (Context* ctx = currentContext()) {
+        ctx->startWindowDrag();
+    }
+}
+
+std::string openFileDialog(
+    std::string_view title,
+    std::string_view filter,
+    std::string_view defaultPath) {
+    Context* ctx = currentContext();
+    return ctx != nullptr ? ctx->openFileDialog(title, filter, defaultPath) : std::string();
+}
+
+std::string saveFileDialog(
+    std::string_view title,
+    std::string_view filter,
+    std::string_view defaultPath) {
+    Context* ctx = currentContext();
+    return ctx != nullptr ? ctx->saveFileDialog(title, filter, defaultPath) : std::string();
+}
+
+std::string pickFolderDialog(
+    std::string_view title,
+    std::string_view defaultPath) {
+    Context* ctx = currentContext();
+    return ctx != nullptr ? ctx->pickFolderDialog(title, defaultPath) : std::string();
+}
+
+bool showMessageDialog(
+    std::string_view title,
+    std::string_view message,
+    MessageDialogButtons buttons) {
+    Context* ctx = currentContext();
+    return ctx != nullptr && ctx->showMessageDialog(title, message, buttons);
 }
 }

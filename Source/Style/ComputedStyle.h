@@ -62,10 +62,24 @@ struct ComputedStyle {
     struct RareData {
         std::optional<float> aspectRatio;
         ObjectFit objectFit = ObjectFit::Fill;
+        TextureId backgroundImageTexture = kNoTexture;
+        std::string_view backgroundImagePath;
+        ObjectFit backgroundImageFit = ObjectFit::Cover;
+        Color backgroundImageTint = Color(1.0f, 1.0f, 1.0f, 1.0f);
+        TextureId nineSliceTexture = kNoTexture;
+        EdgeValues nineSliceInsets;
+        Vec2 nineSliceTextureSize;
+        Color nineSliceTint = Color(1.0f, 1.0f, 1.0f, 1.0f);
 
+        BoxSizing boxSizing = BoxSizing::BorderBox;
+        float zoomFactor = 1.0f;
         float outlineWidth = 0.0f;
         Color outlineColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
         float outlineOffset = 0.0f;
+        float insetRingWidth = 0.0f;
+        Color insetRingColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
+        EdgeValues borderWidths;
+        bool hasPerSideBorder = false;
 
         std::optional<Color> accentColor;
         std::optional<Color> caretColor;
@@ -74,12 +88,18 @@ struct ComputedStyle {
         float divideWidth = 0.0f;
         Color divideColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
 
+        std::optional<AlignMode> justifySelf;
         int32_t gridTemplateIndex = -1;
+        int32_t gridRowTemplateIndex = -1;
         bool gridAutoFlowDense = false;
+        int order = 0;
+        Length flexBasis;
         int columnStart = 0;
         int columnEnd = 0;
         int rowStart = 0;
         int rowEnd = 0;
+        int columnSpan = 1;
+        int rowSpan = 1;
 
         bool squircle = false;
         ClipShape clipShape = ClipShape::None;
@@ -101,10 +121,19 @@ struct ComputedStyle {
         float invert = 0.0f;
         BlendMode blendMode = BlendMode::Normal;
 
+        TextDecorationStyle decorationStyle = TextDecorationStyle::Solid;
+        Color decorationColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
+        bool hasDecorationColor = false;
         float underlineOffset = 2.0f;
         float decorationThickness = 1.5f;
+        float textIndent = 0.0f;
+        float wordSpacing = 0.0f;
+        bool textBoxTrim = false;
+        FontStyle fontStyle = FontStyle::Normal;
         TextTransform textTransform = TextTransform::None;
         bool tabularNums = false;
+        bool ligatures = true;
+        bool kerning = true;
         WhiteSpace whiteSpace = WhiteSpace::Normal;
         Brush textGradient = Brush::none();
         bool ellipsis = false;
@@ -118,14 +147,20 @@ struct ComputedStyle {
         AlignMode transformOrigin = AlignMode::Center;
 
         OverflowMode overflow = OverflowMode::Visible;
+        std::optional<OverflowMode> overflowX;
+        std::optional<OverflowMode> overflowY;
         bool smoothScroll = false;
         ScrollSnapType scrollSnap = ScrollSnapType::None;
         AlignMode scrollSnapAlign = AlignMode::Start;
+        float scrollMargin = 0.0f;
+        float scrollPadding = 0.0f;
         bool overscrollContain = false;
         float scrollbarWidth = 0.0f;
-        Color scrollbarColor = Color(1.0f, 1.0f, 1.0f, 0.25f);
+        Color scrollbarColor = Color(0.58f, 0.62f, 0.72f, 1.0f);
         bool scrollbarGutterStable = false;
         bool userSelect = true;
+        bool userSelectExplicit = false;
+        VisibilityMode visibilityMode = VisibilityMode::Visible;
 
         std::string_view anchorName;
         std::string_view positionAnchor;
@@ -200,6 +235,27 @@ struct ComputedStyle {
 
     const RareData* rare = defaultRareData();
 
+    float effectiveBorderTop() const {
+        return rare->hasPerSideBorder ? rare->borderWidths.top : borderWidth;
+    }
+    float effectiveBorderRight() const {
+        return rare->hasPerSideBorder ? rare->borderWidths.right : borderWidth;
+    }
+    float effectiveBorderBottom() const {
+        return rare->hasPerSideBorder ? rare->borderWidths.bottom : borderWidth;
+    }
+    float effectiveBorderLeft() const {
+        return rare->hasPerSideBorder ? rare->borderWidths.left : borderWidth;
+    }
+    bool hasAnyBorder() const {
+        return borderWidth > 0.0f ||
+            (rare->hasPerSideBorder &&
+                (rare->borderWidths.top > 0.0f ||
+                    rare->borderWidths.right > 0.0f ||
+                    rare->borderWidths.bottom > 0.0f ||
+                    rare->borderWidths.left > 0.0f));
+    }
+
     void applyAnimatedOuterShadow(const Shadow& shadow, FrameArena* arena);
     ShapeStyle toShapeStyle() const;
     TextStyle toTextStyle() const;
@@ -213,8 +269,6 @@ struct ComputedStyle {
         const Style& declared,
         const ComputedStyle* parentComputed,
         const StyleResolveContext& context);
-
-private:
     static bool hasActiveOverrides(const Style& declared, const StyleResolveContext& context);
     static void flattenActiveStates(
         const Style& declared,

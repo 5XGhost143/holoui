@@ -37,8 +37,8 @@ struct SavedD3D11State {
     UINT sampleMask = 0;
     UINT stencilRef = 0;
     ComPtr<ID3D11DepthStencilState> depthStencilState;
-    ComPtr<ID3D11ShaderResourceView> psShaderResource;
-    ComPtr<ID3D11SamplerState> psSampler;
+    ComPtr<ID3D11ShaderResourceView> psShaderResources[2];
+    ComPtr<ID3D11SamplerState> psSamplers[2];
     ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11GeometryShader> gs;
@@ -66,8 +66,14 @@ SavedD3D11State captureD3D11State(ID3D11DeviceContext* ctx) {
     ctx->OMGetBlendState(s.blendState.GetAddressOf(), s.blendFactor, &s.sampleMask);
     ctx->OMGetDepthStencilState(s.depthStencilState.GetAddressOf(), &s.stencilRef);
     ctx->OMGetRenderTargets(1, s.rtv.GetAddressOf(), s.dsv.GetAddressOf());
-    ctx->PSGetShaderResources(0, 1, s.psShaderResource.GetAddressOf());
-    ctx->PSGetSamplers(0, 1, s.psSampler.GetAddressOf());
+    ID3D11ShaderResourceView* srvs[2] = {nullptr, nullptr};
+    ctx->PSGetShaderResources(0, 2, srvs);
+    s.psShaderResources[0].Attach(srvs[0]);
+    s.psShaderResources[1].Attach(srvs[1]);
+    ID3D11SamplerState* samps[2] = {nullptr, nullptr};
+    ctx->PSGetSamplers(0, 2, samps);
+    s.psSamplers[0].Attach(samps[0]);
+    s.psSamplers[1].Attach(samps[1]);
     ctx->PSGetShader(s.ps.GetAddressOf(), nullptr, nullptr);
     ctx->VSGetShader(s.vs.GetAddressOf(), nullptr, nullptr);
     ctx->GSGetShader(s.gs.GetAddressOf(), nullptr, nullptr);
@@ -95,10 +101,16 @@ void restoreD3D11State(ID3D11DeviceContext* ctx, const SavedD3D11State& s) {
     ctx->RSSetState(s.rs.Get());
     ctx->OMSetBlendState(s.blendState.Get(), s.blendFactor, s.sampleMask);
     ctx->OMSetDepthStencilState(s.depthStencilState.Get(), s.stencilRef);
-    ID3D11ShaderResourceView* srv = s.psShaderResource.Get();
-    ctx->PSSetShaderResources(0, 1, &srv);
-    ID3D11SamplerState* samp = s.psSampler.Get();
-    ctx->PSSetSamplers(0, 1, &samp);
+    ID3D11ShaderResourceView* srvs[2] = {
+        s.psShaderResources[0].Get(),
+        s.psShaderResources[1].Get()
+    };
+    ctx->PSSetShaderResources(0, 2, srvs);
+    ID3D11SamplerState* samps[2] = {
+        s.psSamplers[0].Get(),
+        s.psSamplers[1].Get()
+    };
+    ctx->PSSetSamplers(0, 2, samps);
     ctx->PSSetShader(s.ps.Get(), nullptr, 0);
     ctx->VSSetShader(s.vs.Get(), nullptr, 0);
     ctx->GSSetShader(s.gs.Get(), nullptr, 0);
@@ -146,9 +158,24 @@ D3D11Backend::D3D11Backend(
         _device->GetImmediateContext(_immediateContext.GetAddressOf());
     }
     _isInitialized = initializeResources();
+    if (_isInitialized) {
+        _context.setTextureCallbacks({
+            [this](int width, int height, const uint8_t* rgba8) {
+                return createTextureRgba8(width, height, rgba8);
+            },
+            [this](TextureId texId) {
+                destroyTexture(texId);
+            }
+        });
+    }
 }
 
-D3D11Backend::~D3D11Backend() = default;
+D3D11Backend::~D3D11Backend() {
+    _context.setPopupWindowCallbacks({});
+    _popupSwapchains.clear();
+    _context.clearImageTextureCache();
+    _context.setTextureCallbacks({});
+}
 
 bool D3D11Backend::isValid() const {
     return _isInitialized;
@@ -216,12 +243,15 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
     }
 
     const Vec2 viewport = _context.viewportSize();
+    const Vec2 framebuffer = _context.framebufferSize();
     const DrawList& drawList = _context.drawList();
     if (viewport.x <= 0.0f || viewport.y <= 0.0f || drawList.isEmpty()) {
         return;
     }
 
     RenderPlannerOptions planOptions;
+    planOptions.framebufferWidth = static_cast<int>(std::lround(framebuffer.x));
+    planOptions.framebufferHeight = static_cast<int>(std::lround(framebuffer.y));
     planOptions.flipFramebufferUvY = false;
     planOptions.hasUserBackdrop = _userBackdropTexture != kNoTexture;
     planOptions.userBackdropBottomLeftOrigin = false;
@@ -242,44 +272,201 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
         ctx->OMGetRenderTargets(1, rootRtv.GetAddressOf(), rootDsv.GetAddressOf());
     }
 
+    executePlan(ctx, _renderPlan, rootRtv.Get(), rootDsv.Get());
+
+    if (_preserveHostState) {
+        restoreD3D11State(ctx, saved);
+    }
+}
+
+bool D3D11Backend::renderToWindow(
+    void* nativeWindowHandle,
+    int width,
+    int height,
+    const RenderPlan& plan,
+    bool present,
+    ID3D11DeviceContext* overrideContext) {
+    ID3D11DeviceContext* ctx = overrideContext != nullptr ? overrideContext : _immediateContext.Get();
+    HWND hwnd = static_cast<HWND>(nativeWindowHandle);
+    if (!_isInitialized || ctx == nullptr || hwnd == nullptr || width <= 0 || height <= 0 || plan.steps.empty()) {
+        return false;
+    }
+
+    const uintptr_t key = reinterpret_cast<uintptr_t>(nativeWindowHandle);
+    PopupSwapchainSlot& slot = _popupSwapchains[key];
+    if (slot.swapChain == nullptr) {
+        ComPtr<IDXGIDevice> dxgiDevice;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory> factory;
+        if (FAILED(_device.As(&dxgiDevice)) ||
+            FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) ||
+            FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf())))) {
+            return false;
+        }
+        DXGI_SWAP_CHAIN_DESC scDesc{};
+        scDesc.BufferCount = 2;
+        scDesc.BufferDesc.Width = static_cast<UINT>(width);
+        scDesc.BufferDesc.Height = static_cast<UINT>(height);
+        scDesc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scDesc.OutputWindow = hwnd;
+        scDesc.SampleDesc.Count = 1;
+        scDesc.Windowed = TRUE;
+        scDesc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        if (FAILED(factory->CreateSwapChain(_device.Get(), &scDesc, slot.swapChain.GetAddressOf()))) {
+            _popupSwapchains.erase(key);
+            return false;
+        }
+    } else if (slot.width != width || slot.height != height) {
+        ComPtr<ID3D11RenderTargetView> boundRtv;
+        ComPtr<ID3D11DepthStencilView> boundDsv;
+        ctx->OMGetRenderTargets(1, boundRtv.GetAddressOf(), boundDsv.GetAddressOf());
+        if (boundRtv.Get() == slot.rtv.Get()) {
+            ID3D11RenderTargetView* nullRtv = nullptr;
+            ctx->OMSetRenderTargets(1, &nullRtv, boundDsv.Get());
+        }
+        boundRtv.Reset();
+        boundDsv.Reset();
+        slot.rtv.Reset();
+        if (FAILED(slot.swapChain->ResizeBuffers(
+                0,
+                static_cast<UINT>(width),
+                static_cast<UINT>(height),
+                DXGI_FORMAT_UNKNOWN,
+                0))) {
+            return false;
+        }
+    }
+
+    if (slot.rtv == nullptr) {
+        ComPtr<ID3D11Texture2D> backBuffer;
+        if (FAILED(slot.swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.GetAddressOf()))) ||
+            FAILED(_device->CreateRenderTargetView(backBuffer.Get(), nullptr, slot.rtv.GetAddressOf()))) {
+            return false;
+        }
+    }
+    slot.width = width;
+    slot.height = height;
+
+    SavedD3D11State saved;
+    if (_preserveHostState) {
+        saved = captureD3D11State(ctx);
+    }
+
+    const FLOAT clearColor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ctx->ClearRenderTargetView(slot.rtv.Get(), clearColor);
+    executePlan(ctx, plan, slot.rtv.Get(), nullptr);
+
+    if (_preserveHostState) {
+        restoreD3D11State(ctx, saved);
+    }
+    if (present) {
+        slot.swapChain->Present(0, 0);
+    }
+    return true;
+}
+
+void D3D11Backend::destroyPopupSwapchain(void* nativeWindowHandle) {
+    _popupSwapchains.erase(reinterpret_cast<uintptr_t>(nativeWindowHandle));
+}
+
+void D3D11Backend::enableNativePopupWindows(bool enabled) {
+    if (!enabled) {
+        _context.setPopupWindowCallbacks({});
+        return;
+    }
+    PopupWindowCallbacks cb;
+    cb.createPopupWindow = [this](const Rect& bounds) -> uint64_t {
+        const int x = static_cast<int>(std::lround(bounds.x));
+        const int y = static_cast<int>(std::lround(bounds.y));
+        const int w = std::max(16, static_cast<int>(std::lround(bounds.width)));
+        const int h = std::max(16, static_cast<int>(std::lround(bounds.height)));
+        HWND hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            L"STATIC",
+            L"HoloPopup",
+            WS_POPUP | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            static_cast<HWND>(_context.nativeWindowHandle()),
+            nullptr,
+            GetModuleHandleW(nullptr),
+            nullptr);
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd));
+    };
+    cb.updatePopupWindow = [](uint64_t popupHandle, const Rect& bounds) {
+        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(popupHandle));
+        if (hwnd != nullptr && IsWindow(hwnd)) {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                static_cast<int>(std::lround(bounds.x)),
+                static_cast<int>(std::lround(bounds.y)),
+                std::max(16, static_cast<int>(std::lround(bounds.width))),
+                std::max(16, static_cast<int>(std::lround(bounds.height))),
+                SWP_NOACTIVATE);
+        }
+    };
+    cb.destroyPopupWindow = [this](uint64_t popupHandle) {
+        HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(popupHandle));
+        destroyPopupSwapchain(hwnd);
+        if (hwnd != nullptr && IsWindow(hwnd)) {
+            DestroyWindow(hwnd);
+        }
+    };
+    _context.setPopupWindowCallbacks(std::move(cb));
+}
+
+void D3D11Backend::executePlan(
+    ID3D11DeviceContext* ctx,
+    const RenderPlan& plan,
+    ID3D11RenderTargetView* rootRtvPtr,
+    ID3D11DepthStencilView* rootDsvPtr) {
+    ComPtr<ID3D11RenderTargetView> rootRtv(rootRtvPtr);
+    ComPtr<ID3D11DepthStencilView> rootDsv(rootDsvPtr);
+    const Vec2 viewport = (plan.logicalViewport.x > 0.0f && plan.logicalViewport.y > 0.0f)
+        ? plan.logicalViewport
+        : Vec2(
+            static_cast<float>(std::max(1, plan.viewportWidth)),
+            static_cast<float>(std::max(1, plan.viewportHeight)));
+
     syncFontAtlasTexture(ctx);
 
     if (!ensureVertexAndIndexCapacity(
-            _renderPlan.uiVertices.size(),
-            _renderPlan.uiIndices.size(),
-            _renderPlan.effectVertices.size()) ||
-        !ensureOffscreenTargets()) {
-        if (_preserveHostState) {
-            restoreD3D11State(ctx, saved);
-        }
+            plan.uiVertices.size(),
+            plan.uiIndices.size(),
+            plan.effectVertices.size()) ||
+        !ensureOffscreenTargets(plan)) {
         return;
     }
 
-    if (_renderPlan.geometryHash != _lastGeometryHash || _lastGeometryHash == 0) {
-        if (!_renderPlan.uiVertices.empty()) {
+    if (plan.geometryHash != _lastGeometryHash || _lastGeometryHash == 0) {
+        if (!plan.uiVertices.empty()) {
             D3D11_MAPPED_SUBRESOURCE vMap{};
             if (SUCCEEDED(ctx->Map(_vertexBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &vMap))) {
-                std::memcpy(vMap.pData, _renderPlan.uiVertices.data(), _renderPlan.uiVertices.size_bytes());
+                std::memcpy(vMap.pData, plan.uiVertices.data(), plan.uiVertices.size_bytes());
                 ctx->Unmap(_vertexBuffer.Get(), 0);
             }
         }
-        if (!_renderPlan.uiIndices.empty()) {
+        if (!plan.uiIndices.empty()) {
             D3D11_MAPPED_SUBRESOURCE iMap{};
             if (SUCCEEDED(ctx->Map(_indexBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &iMap))) {
-                std::memcpy(iMap.pData, _renderPlan.uiIndices.data(), _renderPlan.uiIndices.size_bytes());
+                std::memcpy(iMap.pData, plan.uiIndices.data(), plan.uiIndices.size_bytes());
                 ctx->Unmap(_indexBuffer.Get(), 0);
             }
         }
-        _lastGeometryHash = _renderPlan.geometryHash;
+        _lastGeometryHash = plan.geometryHash;
     }
 
-    if (!_renderPlan.effectVertices.empty()) {
+    if (!plan.effectVertices.empty()) {
         D3D11_MAPPED_SUBRESOURCE eMap{};
         if (SUCCEEDED(ctx->Map(_effectVertexBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &eMap))) {
             std::memcpy(
                 eMap.pData,
-                _renderPlan.effectVertices.data(),
-                _renderPlan.effectVertices.size() * sizeof(EffectVertex));
+                plan.effectVertices.data(),
+                plan.effectVertices.size() * sizeof(EffectVertex));
             ctx->Unmap(_effectVertexBuffer.Get(), 0);
         }
     }
@@ -287,14 +474,15 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
     ctx->RSSetState(_rasterizerState.Get());
     ctx->OMSetDepthStencilState(_depthDisabledState.Get(), 0);
     ID3D11SamplerState* linearSamp = _linearSampler.Get();
-    ctx->PSSetSamplers(0, 1, &linearSamp);
+    ID3D11SamplerState* linearSamplers[2] = {linearSamp, linearSamp};
+    ctx->PSSetSamplers(0, 2, linearSamplers);
     ctx->GSSetShader(nullptr, nullptr, 0);
     ctx->HSSetShader(nullptr, nullptr, 0);
     ctx->DSSetShader(nullptr, nullptr, 0);
 
     ActiveD3D11Pipeline activePipeline = ActiveD3D11Pipeline::None;
-    int activeTargetW = _renderPlan.viewportWidth;
-    int activeTargetH = _renderPlan.viewportHeight;
+    int activeTargetW = plan.viewportWidth;
+    int activeTargetH = plan.viewportHeight;
     ID3D11ShaderResourceView* boundSrv = nullptr;
 
     auto resolveRtv = [&](uint32_t targetIdx) -> ID3D11RenderTargetView* {
@@ -385,10 +573,10 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
         activePipeline = wanted;
     };
 
-    for (const RenderStep& step : _renderPlan.steps) {
+    for (const RenderStep& step : plan.steps) {
         if (step.kind == RenderStepKind::BeginTarget) {
-            ID3D11ShaderResourceView* nullSrv = nullptr;
-            ctx->PSSetShaderResources(0, 1, &nullSrv);
+            ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
+            ctx->PSSetShaderResources(0, 2, nullSrvs);
             boundSrv = nullptr;
 
             ID3D11RenderTargetView* targetRtv = resolveRtv(step.targetIndex);
@@ -428,9 +616,6 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
             }
             D3D11_TEXTURE2D_DESC srcDesc{};
             srcTex->GetDesc(&srcDesc);
-            if (srcDesc.SampleDesc.Count != 1) {
-                continue;
-            }
             RenderTargetSlot& dstSlot = _offscreenTargets[step.targetIndex - 1];
             if (!ensureRenderTarget(
                     dstSlot,
@@ -439,7 +624,11 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
                     srcDesc.Format)) {
                 continue;
             }
-            ctx->CopyResource(dstSlot.texture.Get(), srcTex.Get());
+            if (srcDesc.SampleDesc.Count > 1) {
+                ctx->ResolveSubresource(dstSlot.texture.Get(), 0, srcTex.Get(), 0, srcDesc.Format);
+            } else {
+                ctx->CopyResource(dstSlot.texture.Get(), srcTex.Get());
+            }
             continue;
         }
 
@@ -472,7 +661,8 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
             if (!applyD3D11Scissor(ctx, step.clipRect, activeTargetW, activeTargetH)) {
                 continue;
             }
-            ensureEffectPipeline(step.effectMode == EffectQuadMode::BlurPass);
+            const bool hasBackdrop = step.backdropTargetIndex != kNoBackdropTarget;
+            ensureEffectPipeline(step.effectMode == EffectQuadMode::BlurPass || hasBackdrop);
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(ctx->Map(_effectConstantBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -481,16 +671,14 @@ void D3D11Backend::render(ID3D11DeviceContext* overrideContext) {
             }
 
             ID3D11ShaderResourceView* srcSrv = resolveSrv(step.sourceTargetIndex);
-            if (boundSrv != srcSrv) {
-                ctx->PSSetShaderResources(0, 1, &srcSrv);
-                boundSrv = srcSrv;
-            }
+            ID3D11ShaderResourceView* backdropSrv = hasBackdrop
+                ? resolveSrv(step.backdropTargetIndex)
+                : _whiteSrv.Get();
+            ID3D11ShaderResourceView* srvs[2] = {srcSrv, backdropSrv};
+            ctx->PSSetShaderResources(0, 2, srvs);
+            boundSrv = srcSrv;
             ctx->Draw(6, step.effectVertexOffset);
         }
-    }
-
-    if (_preserveHostState) {
-        restoreD3D11State(ctx, saved);
     }
 }
 
@@ -540,12 +728,12 @@ bool D3D11Backend::ensureVertexAndIndexCapacity(
     return true;
 }
 
-bool D3D11Backend::ensureOffscreenTargets() {
-    if (_offscreenTargets.size() < _renderPlan.offscreenTargets.size()) {
-        _offscreenTargets.resize(_renderPlan.offscreenTargets.size());
+bool D3D11Backend::ensureOffscreenTargets(const RenderPlan& plan) {
+    if (_offscreenTargets.size() < plan.offscreenTargets.size()) {
+        _offscreenTargets.resize(plan.offscreenTargets.size());
     }
-    for (size_t i = 0; i < _renderPlan.offscreenTargets.size(); i++) {
-        const RenderTargetSpec& spec = _renderPlan.offscreenTargets[i];
+    for (size_t i = 0; i < plan.offscreenTargets.size(); i++) {
+        const RenderTargetSpec& spec = plan.offscreenTargets[i];
         const DXGI_FORMAT fmt = _offscreenTargets[i].format != DXGI_FORMAT_UNKNOWN
             ? _offscreenTargets[i].format
             : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -711,12 +899,22 @@ bool D3D11Backend::initializeResources() {
         {"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
             static_cast<UINT>(offsetof(DrawVertex, borderWidth)), D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
-            static_cast<UINT>(offsetof(DrawVertex, borderStyle)), D3D11_INPUT_PER_VERTEX_DATA, 0}
+            static_cast<UINT>(offsetof(DrawVertex, borderStyle)), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 3, DXGI_FORMAT_R8G8B8A8_UNORM, 0,
+            static_cast<UINT>(offsetof(DrawVertex, midColor)), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 5, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
+            static_cast<UINT>(offsetof(DrawVertex, gradientMidStop)), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 6, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
+            static_cast<UINT>(offsetof(DrawVertex, borderTop)), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 4, DXGI_FORMAT_R8G8B8A8_UNORM, 0,
+            static_cast<UINT>(offsetof(DrawVertex, stop3Color)), D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 5, DXGI_FORMAT_R8G8B8A8_UNORM, 0,
+            static_cast<UINT>(offsetof(DrawVertex, stop4Color)), D3D11_INPUT_PER_VERTEX_DATA, 0}
     };
 
     if (FAILED(_device->CreateInputLayout(
             uiLayoutDesc,
-            9,
+            14,
             shader::kD3D11UIVsDxbc,
             shader::kD3D11UIVsDxbcSize,
             _uiInputLayout.GetAddressOf()))) {

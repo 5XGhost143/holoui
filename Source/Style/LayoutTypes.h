@@ -16,11 +16,49 @@ enum class DisplayMode : uint8_t {
 
 enum class FlexDirection : uint8_t {
     Row = 0,
-    Column = 1
+    Column = 1,
+    RowReverse = 2,
+    ColumnReverse = 3
 };
 
 inline constexpr FlexDirection Row = FlexDirection::Row;
 inline constexpr FlexDirection Column = FlexDirection::Column;
+inline constexpr FlexDirection RowReverse = FlexDirection::RowReverse;
+inline constexpr FlexDirection ColumnReverse = FlexDirection::ColumnReverse;
+
+enum class BoxSizing : uint8_t {
+    BorderBox = 0,
+    ContentBox = 1
+};
+
+inline constexpr BoxSizing BorderBox = BoxSizing::BorderBox;
+inline constexpr BoxSizing ContentBox = BoxSizing::ContentBox;
+
+enum class VisibilityMode : uint8_t {
+    Visible = 0,
+    Hidden = 1
+};
+
+enum class TextDecorationStyle : uint8_t {
+    Solid = 0,
+    Dashed = 1,
+    Dotted = 2,
+    Wavy = 3
+};
+
+enum class AnimationDirection : uint8_t {
+    Normal = 0,
+    Reverse = 1,
+    Alternate = 2,
+    AlternateReverse = 3
+};
+
+enum class AnimationFillMode : uint8_t {
+    None = 0,
+    Forwards = 1,
+    Backwards = 2,
+    Both = 3
+};
 
 enum class JustifyContent : uint8_t {
     Start = 0,
@@ -41,11 +79,13 @@ enum class AlignMode : uint8_t {
     Stretch = 0,
     Start,
     Center,
-    End
+    End,
+    Baseline
 };
 
 inline constexpr AlignMode Stretch = AlignMode::Stretch;
 inline constexpr AlignMode Center = AlignMode::Center;
+inline constexpr AlignMode Baseline = AlignMode::Baseline;
 
 enum class PositionMode : uint8_t {
     Relative = 0,
@@ -115,6 +155,13 @@ enum class TextTransform : uint8_t {
 inline constexpr TextTransform Uppercase = TextTransform::Uppercase;
 inline constexpr TextTransform Lowercase = TextTransform::Lowercase;
 inline constexpr TextTransform Capitalize = TextTransform::Capitalize;
+
+enum class FontStyle : uint8_t {
+    Normal = 0,
+    Italic = 1
+};
+
+inline constexpr FontStyle Italic = FontStyle::Italic;
 
 enum class WhiteSpace : uint8_t {
     Normal = 0,
@@ -276,7 +323,11 @@ enum class TransitionProperty : uint8_t {
     ColorProp,
     BorderColor,
     Opacity,
-    Transform
+    Transform,
+    Radius,
+    Width,
+    Height,
+    LayoutSize
 };
 
 inline constexpr TransitionProperty All = TransitionProperty::All;
@@ -325,6 +376,43 @@ enum class BadgeVariant : uint8_t {
 enum class TitleBarStylePreset : uint8_t {
     Windows = 0,
     MacOS = 1
+};
+
+enum class AccessibleRole : uint8_t {
+    Unknown = 0,
+    Window,
+    Pane,
+    Text,
+    Button,
+    CheckBox,
+    Switch,
+    Slider,
+    TextBox,
+    Image,
+    ScrollArea,
+    Separator,
+    ListItem,
+    Menu,
+    MenuItem,
+    Tab,
+    TabPanel,
+    Dialog,
+    Tree,
+    TreeItem,
+    ProgressBar,
+    ComboBox
+};
+
+enum class AccessibleAction : uint8_t {
+    Focus = 0,
+    Invoke,
+    Toggle,
+    Expand,
+    Collapse,
+    SetValue,
+    SetNumericValue,
+    Select,
+    ScrollIntoView
 };
 
 inline constexpr int Infinite = -1;

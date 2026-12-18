@@ -1,8 +1,66 @@
 #include "Drawing/Brush.h"
 
 #include <algorithm>
+#include <vector>
 
 namespace holo {
+namespace {
+Brush buildGradientFromStops(BrushKind kind, float angleDegrees, std::span<const GradientStop> rawStops) {
+    if (rawStops.empty()) {
+        return Brush::none();
+    }
+    if (rawStops.size() == 1) {
+        return Brush::solid(rawStops.front().color);
+    }
+
+    std::vector<GradientStop> sorted(rawStops.begin(), rawStops.end());
+    for (GradientStop& stop : sorted) {
+        stop.position = std::clamp(stop.position, 0.0f, 1.0f);
+    }
+    std::stable_sort(sorted.begin(), sorted.end(), [](const GradientStop& a, const GradientStop& b) {
+        return a.position < b.position;
+    });
+
+    Brush brush;
+    brush.kind = kind;
+    brush.angleDegrees = angleDegrees;
+    brush.startColor = sorted.front().color;
+    brush.endColor = sorted.back().color;
+
+    if (sorted.size() == 2) {
+        brush.midColor = brush.endColor;
+        return brush;
+    }
+
+    auto assignInterior = [&](size_t slot, const GradientStop& s) {
+        const float clampedPos = std::clamp(s.position, 0.01f, 0.99f);
+        if (slot == 0) {
+            brush.midColor = s.color;
+            brush.midStop = clampedPos;
+            brush.hasMidStop = true;
+        } else if (slot == 1) {
+            brush.stop3Color = s.color;
+            brush.stop3 = std::clamp(clampedPos, brush.midStop + 0.002f, 0.99f);
+        } else if (slot == 2) {
+            brush.stop4Color = s.color;
+            brush.stop4 = std::clamp(clampedPos, brush.stop3 + 0.002f, 0.995f);
+        }
+    };
+
+    if (sorted.size() <= 5) {
+        for (size_t i = 1; i + 1 < sorted.size(); i++) {
+            assignInterior(i - 1, sorted[i]);
+        }
+    } else {
+        const size_t last = sorted.size() - 1;
+        assignInterior(0, sorted[std::max<size_t>(1, last / 4)]);
+        assignInterior(1, sorted[std::max<size_t>(2, last / 2)]);
+        assignInterior(2, sorted[std::min(last - 1, (last * 3) / 4)]);
+    }
+    return brush;
+}
+}
+
 Brush Brush::none() {
     Brush brush;
     brush.kind = BrushKind::None;
@@ -88,6 +146,18 @@ Brush Brush::conic(
     return brush;
 }
 
+Brush Brush::linear(float angleDegrees, std::span<const GradientStop> stops) {
+    return buildGradientFromStops(BrushKind::LinearGradient, angleDegrees, stops);
+}
+
+Brush Brush::radial(std::span<const GradientStop> stops) {
+    return buildGradientFromStops(BrushKind::RadialGradient, 0.0f, stops);
+}
+
+Brush Brush::conic(float startAngleDegrees, std::span<const GradientStop> stops) {
+    return buildGradientFromStops(BrushKind::ConicGradient, startAngleDegrees, stops);
+}
+
 bool Brush::isVisible() const {
     if (kind == BrushKind::None) {
         return false;
@@ -95,13 +165,19 @@ bool Brush::isVisible() const {
     if (kind == BrushKind::Solid) {
         return startColor.a > 0.0f;
     }
-    return startColor.a > 0.0f || endColor.a > 0.0f || (hasMidStop && midColor.a > 0.0f);
+    return startColor.a > 0.0f ||
+        endColor.a > 0.0f ||
+        (hasMidStop && midColor.a > 0.0f) ||
+        (stop3 >= 0.0f && stop3Color.a > 0.0f) ||
+        (stop4 >= 0.0f && stop4Color.a > 0.0f);
 }
 
 Brush Brush::withOpacity(float factor) const {
     Brush result = *this;
     result.startColor = result.startColor.withOpacity(factor);
     result.midColor = result.midColor.withOpacity(factor);
+    result.stop3Color = result.stop3Color.withOpacity(factor);
+    result.stop4Color = result.stop4Color.withOpacity(factor);
     result.endColor = result.endColor.withOpacity(factor);
     return result;
 }
@@ -148,12 +224,20 @@ Brush linearGradient(
         midStop);
 }
 
+Brush linearGradient(float angleDegrees, std::initializer_list<GradientStop> stops) {
+    return Brush::linear(angleDegrees, std::span<const GradientStop>(stops.begin(), stops.size()));
+}
+
 Brush radialGradient(const Color& centerColor, const Color& edgeColor) {
     return Brush::radial(centerColor, edgeColor);
 }
 
 Brush radialGradient(std::string_view centerHex, std::string_view edgeHex) {
     return Brush::radial(Color::fromHex(centerHex), Color::fromHex(edgeHex));
+}
+
+Brush radialGradient(std::initializer_list<GradientStop> stops) {
+    return Brush::radial(std::span<const GradientStop>(stops.begin(), stops.size()));
 }
 
 Brush conicGradient(float startAngleDegrees, const Color& startColor, const Color& endColor) {
@@ -171,6 +255,10 @@ Brush conicGradient(
     const Color& endColor,
     float midStop) {
     return Brush::conic(startAngleDegrees, startColor, midColor, endColor, midStop);
+}
+
+Brush conicGradient(float startAngleDegrees, std::initializer_list<GradientStop> stops) {
+    return Brush::conic(startAngleDegrees, std::span<const GradientStop>(stops.begin(), stops.size()));
 }
 
 Brush repeatingLinearGradient(

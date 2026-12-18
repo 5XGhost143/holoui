@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  ubuntu:
+    name: Linux (Ubuntu)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang ninja-build libx11-dev libvulkan-dev
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.1.3
+        with:
+          version: latest
+          cache: true
+
+      - name: Build Pure Core
+        run: |
+          cmake -S . -B BuildCore -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DHOLO_BUILD_ADAPTERS=OFF
+          cmake --build BuildCore
+          ctest --test-dir BuildCore --output-on-failure
+
+      - name: Build and Test Full Suite
+        run: |
+          chmod +x Scripts/build.sh Scripts/test.sh
+          ./Scripts/build.sh
+          ./Scripts/test.sh
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.1.3
+        with:
+          version: latest
+          cache: true
+
+      - name: Build and Test Pure Core (MSVC)
+        shell: pwsh
+        run: |
+          cmake -S . -B BuildCore -DHOLO_BUILD_ADAPTERS=OFF
+          cmake --build BuildCore --config Release
+          ctest --test-dir BuildCore -C Release --output-on-failure
+
+      - name: Build and Test Full Suite
+        shell: pwsh
+        run: |
+          .\Scripts\build.ps1
+          .\Scripts\test.ps1

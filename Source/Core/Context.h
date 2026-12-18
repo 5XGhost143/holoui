@@ -1,8 +1,13 @@
 #pragma once
 
+#include "Core/Accessibility.h"
+#include "DevTools/LiveDebugBridge.h"
+#include "DevTools/UiDebugJson.h"
 #include "Drawing/DrawList.h"
+#include "Drawing/ImageLoader.h"
 #include "Geometry/Rect.h"
 #include "Geometry/Vec2.h"
+#include "Icons/SvgDocument.h"
 #include "Input/InputState.h"
 #include "Layout/LayoutEngine.h"
 #include "Memory/EpochCache.h"
@@ -15,9 +20,12 @@
 #include "Text/FontAtlas.h"
 #include "Text/TextLayout.h"
 #include "Text/TextStyle.h"
+#include "Win32/Win32Platform.h"
 
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +34,13 @@
 namespace holo {
 inline constexpr float kDefaultFrameDeltaSeconds = 1.0f / 60.0f;
 inline constexpr float kDefaultRootFontSize = 16.0f;
+
+enum class ScaleMode : uint8_t {
+    FixedLogical = 0,
+    DpiAware = 1,
+    ReferenceHeight = 2,
+    ReferenceFit = 3
+};
 
 struct ToastItem {
     uint64_t uid = 0;
@@ -40,7 +55,9 @@ struct PopupRuntimeState {
     bool open = false;
     Vec2 anchorPos;
     float hoverSeconds = 0.0f;
+    float scrollBounceY = 0.0f;
     int highlightedIndex = -1;
+    uint64_t activeChildId = 0;
     std::string filterText;
     uint64_t lastSeenFrame = 0;
 };
@@ -58,6 +75,53 @@ struct DragDropState {
 struct ClipboardCallbacks {
     std::function<std::string()> getText;
     std::function<void(std::string_view)> setText;
+};
+
+struct TextureCallbacks {
+    std::function<TextureId(int width, int height, const uint8_t* rgba8Pixels)> createTextureRgba8;
+    std::function<void(TextureId textureId)> destroyTexture;
+};
+
+struct WindowAppearance {
+    bool titleBarVisible = true;
+    WindowBackdrop backdrop = WindowBackdrop::None;
+    bool darkTitleBar = true;
+    bool roundedCorners = true;
+};
+
+struct WindowCallbacks {
+    std::function<void()> onMinimize;
+    std::function<void()> onToggleMaximize;
+    std::function<void()> onClose;
+    std::function<void()> onStartDrag;
+    std::function<void(bool visible)> onSetTitleBarVisible;
+    std::function<void(const WindowAppearance& appearance)> onApplyAppearance;
+};
+
+enum class MessageDialogButtons : uint8_t {
+    Ok = 0,
+    OkCancel = 1,
+    YesNo = 2
+};
+
+struct PlatformCallbacks {
+    std::function<Theme()> detectSystemTheme;
+    std::function<bool()> detectReducedMotion;
+    std::function<float()> getDpiScale;
+    std::function<void(const Rect& caretRect)> setImeCursorRect;
+    std::function<std::string(std::string_view title, std::string_view filter, std::string_view defaultPath)>
+        openFileDialog;
+    std::function<std::string(std::string_view title, std::string_view filter, std::string_view defaultPath)>
+        saveFileDialog;
+    std::function<std::string(std::string_view title, std::string_view defaultPath)> pickFolderDialog;
+    std::function<bool(std::string_view title, std::string_view message, MessageDialogButtons buttons)>
+        showMessageDialog;
+};
+
+struct PopupWindowCallbacks {
+    std::function<uint64_t(const Rect& bounds)> createPopupWindow;
+    std::function<void(uint64_t popupHandle, const Rect& bounds)> updatePopupWindow;
+    std::function<void(uint64_t popupHandle)> destroyPopupWindow;
 };
 
 struct FrameMetrics {
@@ -82,6 +146,7 @@ struct WidgetInteraction {
     bool clicked = false;
     bool focused = false;
     bool focusVisible = false;
+    bool enabled = true;
 };
 
 struct TextEditState {
@@ -121,9 +186,29 @@ public:
     void setKey(Key key, bool isDown);
     void setModifiers(bool shiftDown, bool ctrlDown, bool altDown);
     void addTextInput(std::string_view utf8Text);
+    void setCompositionText(std::string_view utf8Preedit, int cursorOffset = -1);
 
-    bool loadFontFromFile(std::string_view familyName, std::string_view filePath);
-    bool loadFontFromMemory(std::string_view familyName, std::span<const uint8_t> ttfBytes);
+    bool loadFontFromFile(
+        std::string_view familyName,
+        std::string_view filePath,
+        int weight = 400,
+        bool italic = false);
+    bool loadFontFromMemory(
+        std::string_view familyName,
+        std::span<const uint8_t> ttfBytes,
+        int weight = 400,
+        bool italic = false);
+    bool setDefaultFont(std::string_view familyName);
+    bool addFallbackFont(std::string_view familyName);
+    bool loadSystemDefaultFont();
+
+    void setViewportScale(float scale);
+    float viewportScale() const;
+    void setScaleMode(ScaleMode mode);
+    ScaleMode scaleMode() const;
+    void setReferenceResolution(float width, float height);
+    Vec2 referenceResolution() const;
+    float effectiveScale() const;
 
     void setTheme(Theme themeValue);
     Theme theme() const;
@@ -140,10 +225,28 @@ public:
     void setUiDevMode(bool enabled);
     bool uiDevMode() const;
     void syncWithSystemSettings();
+    DevToolsState& devToolsState();
+    const DevToolsState& devToolsState() const;
+    bool enableLiveDebugger(uint16_t port = 9229, std::string_view jsonOutputDir = ".holo_debug");
+    void disableLiveDebugger();
+    LiveDebugBridge* liveDebugBridge();
+    std::string exportDebugSnapshotJson(const UiDebugOptions& options = UiDebugOptions()) const;
+    std::string exportDebugDiffJson(UiDebugSession& session) const;
+    std::vector<UiLayoutAnomaly> detectDebugAnomalies() const;
 
     void setClipboardCallbacks(ClipboardCallbacks callbacks);
     std::string readClipboard() const;
     void writeClipboard(std::string_view utf8Text);
+
+    void setTextureCallbacks(TextureCallbacks callbacks);
+    CachedImageTexture loadImageTexture(std::string_view filePath);
+    CachedImageTexture loadImageTextureFromMemory(
+        std::string_view cacheKey,
+        std::span<const uint8_t> encodedBytes);
+    void clearImageTextureCache();
+    uint64_t loadSvgDocument(std::string_view filePath);
+    uint64_t loadSvgDocumentFromMemory(std::string_view svgXml);
+    const SvgDocumentData* findSvgDocument(uint64_t docKey) const;
 
     void pushId(uint64_t id);
     void pushId(std::string_view id);
@@ -160,6 +263,59 @@ public:
     WindowHitZone hitTestWindowFrame(float x, float y) const;
     bool wantsWindowDrag(float x, float y) const;
 
+    void bindNativeWindow(void* nativeWindowHandle, bool attachPlatformHook = true);
+    void* nativeWindowHandle() const;
+    void setTitleBarVisible(bool visible);
+    bool isTitleBarVisible() const;
+    void setWindowAppearance(
+        WindowBackdrop backdrop = WindowBackdrop::Mica,
+        bool darkTitleBar = true,
+        bool roundedCorners = true);
+    void setWindowAppearance(const WindowAppearance& appearance);
+    const WindowAppearance& windowAppearance() const;
+    void setWindowCallbacks(WindowCallbacks callbacks);
+    void setPlatformCallbacks(PlatformCallbacks callbacks);
+    void setPopupWindowCallbacks(PopupWindowCallbacks callbacks);
+    void setAccessibilityCallbacks(AccessibilityCallbacks callbacks);
+    void setAccessibilityEnabled(bool enabled);
+    bool accessibilityEnabled() const;
+    void queueAccessibleAction(
+        uint64_t nodeId,
+        AccessibleAction action,
+        std::string_view textValue = std::string_view(),
+        double numericValue = 0.0);
+    bool consumeAccessibleAction(
+        uint64_t nodeId,
+        AccessibleAction action,
+        std::string* outText = nullptr,
+        double* outNumeric = nullptr);
+    void rebuildAccessibleTree();
+    std::span<const AccessibleNode> accessibleNodes() const;
+    std::string dumpLayoutSummary() const;
+    void minimizeWindow();
+    void toggleMaximizeWindow();
+    void closeWindow();
+    void startWindowDrag();
+    float platformDpiScale() const;
+    void setImeCursorRect(const Rect& caretRect);
+    std::string openFileDialog(
+        std::string_view title = "Open File",
+        std::string_view filter = std::string_view(),
+        std::string_view defaultPath = std::string_view()) const;
+    std::string saveFileDialog(
+        std::string_view title = "Save File",
+        std::string_view filter = std::string_view(),
+        std::string_view defaultPath = std::string_view()) const;
+    std::string pickFolderDialog(
+        std::string_view title = "Select Folder",
+        std::string_view defaultPath = std::string_view()) const;
+    bool showMessageDialog(
+        std::string_view title,
+        std::string_view message,
+        MessageDialogButtons buttons = MessageDialogButtons::Ok) const;
+    uint64_t syncExternalPopupWindow(uint64_t popupId, const Rect& bounds);
+    void closeExternalPopupWindow(uint64_t popupId);
+
     const FrameMetrics& metrics() const;
     void markTextInputFocused();
     std::string_view visibleLabel(std::string_view rawLabel) const;
@@ -168,6 +324,10 @@ public:
     void popOverlay();
     void pushFocusScope(bool trapFocus = true);
     void popFocusScope();
+    void pushDisabled(bool disabled = true);
+    void popDisabled();
+    bool isDisabled() const;
+    void setActiveCursor(CursorKind cursor);
 
     PopupRuntimeState& popupState(uint64_t id);
     DragDropState& dragDropState();
@@ -183,6 +343,9 @@ public:
     Vec2 scrollOffsetFor(uint64_t stableKey) const;
     void setScrollTargetY(uint64_t stableKey, float y);
     Rect previousBoundsFor(uint64_t stableKey) const;
+    Vec2 previousMaxScrollFor(uint64_t stableKey) const;
+    bool isOccludedByOverlayAbove(uint64_t stableKey) const;
+    bool isWidgetUnobstructedAtMouse(uint64_t widgetId) const;
     uint64_t peekWidgetId(std::string_view label) const;
     void recordLastWidget(uint64_t widgetId, const Rect& bounds, bool hovered);
     uint64_t lastWidgetId() const;
@@ -208,6 +371,13 @@ public:
     NodeId currentParentNode() const;
     void pushContainerNode(NodeId containerId, uint64_t scopeHash);
     void popContainerNode();
+    void beginRichTextNode(const Style& baseStyle);
+    void addRichTextSpan(
+        std::string_view utf8Text,
+        const Style& spanStyle,
+        uint64_t spanId = 0);
+    void endRichTextNode();
+    bool isInsideRichText() const;
 
     WidgetInteraction interactWidget(uint64_t widgetId, bool focusable, bool enabled);
     void setFocusedWidget(uint64_t widgetId, bool keyboardTriggered = false);
@@ -218,6 +388,7 @@ public:
     uint64_t frameIndex() const;
     float deltaTime() const;
     Vec2 viewportSize() const;
+    Vec2 framebufferSize() const;
     CursorKind activeCursor() const;
 
     const InputState& input() const;
@@ -240,6 +411,7 @@ private:
     struct CachedNodeBounds {
         Rect borderBox;
         Rect clipBox;
+        Vec2 maxScroll;
         bool hasClip = false;
         uint32_t enterOrder = 0;
         uint32_t exitOrder = 0;
@@ -258,9 +430,27 @@ private:
         uint32_t childCounter = 0;
     };
 
+    struct RichTextBuilder {
+        struct SpanEntry {
+            std::string text;
+            Style style;
+            uint64_t spanId = 0;
+        };
+        NodeId nodeId = kInvalidNode;
+        Style baseStyle;
+        std::vector<SpanEntry> spans;
+    };
+
     struct WindowFrameRegion {
         Rect bounds;
+        Rect clipBox;
+        bool hasClip = false;
         WindowHitZone zone = WindowHitZone::Client;
+    };
+
+    struct ExternalPopupWindow {
+        uint64_t hostHandle = 0;
+        uint64_t lastSeenFrame = 0;
     };
 
     const TextLayoutResult& resolveTextLayout(
@@ -289,6 +479,7 @@ private:
     FlatMap<uint64_t, TextEditState> _textEditStates;
     std::vector<HitOccluder> _previousOccluders;
     std::vector<ContainerStackEntry> _containerStack;
+    std::vector<RichTextBuilder> _richTextStack;
     std::vector<std::vector<ContainerStackEntry>> _overlaySavedStacks;
     std::vector<uint64_t> _idScopeStack;
     std::vector<uint64_t> _focusOrder;
@@ -296,10 +487,15 @@ private:
     std::vector<uint64_t> _focusTrapOrder;
     std::vector<uint64_t> _previousFocusTrapOrder;
     int _focusTrapDepth = 0;
+    bool _hadFocusTrapThisFrame = false;
+    bool _previousHadFocusTrap = false;
+    std::vector<uint8_t> _disabledStack;
+    int _disabledDepth = 0;
+    bool _hasExplicitCursor = false;
     NodeId _overlayRootNode = kInvalidNode;
     FlatMap<uint64_t, PopupRuntimeState> _popupStates;
     TextLayoutCache _textLayoutCache;
-    FrameArena _frameArena;
+    mutable FrameArena _frameArena;
     DragDropState _dragDrop;
     std::vector<ToastItem> _toasts;
     ToastPosition _toastPosition = ToastPosition::BottomRight;
@@ -312,17 +508,43 @@ private:
     std::vector<uint64_t> _previousLiveHoveredKeys;
     std::vector<uint64_t> _currentLiveHoveredKeys;
     ClipboardCallbacks _clipboard;
+    TextureCallbacks _textureCallbacks;
+    WindowCallbacks _windowCallbacks;
+    PlatformCallbacks _platformCallbacks;
+    PopupWindowCallbacks _popupWindowCallbacks;
+    AccessibilityCallbacks _accessibilityCallbacks;
+    std::vector<AccessibleNode> _accessibleNodes;
+    uint64_t _lastAccessibleFocusId = 0;
+    bool _accessibilityEnabled = false;
+    struct AccessibleActionRequest {
+        uint64_t nodeId = 0;
+        AccessibleAction action = AccessibleAction::Invoke;
+        std::string textValue;
+        double numericValue = 0.0;
+    };
+    std::mutex _accessibleActionMutex;
+    std::vector<AccessibleActionRequest> _pendingAccessibleActions;
+    std::vector<AccessibleActionRequest> _activeAccessibleActions;
+    FlatMap<uint64_t, ExternalPopupWindow> _externalPopups;
+    FlatMap<uint64_t, CachedImageTexture> _imageTextureCache;
+    FlatMap<uint64_t, SvgDocumentData> _svgCache;
     std::string _fallbackClipboard;
+    void* _nativeWindowHandle = nullptr;
+    bool _nativeHookAttached = false;
+    WindowAppearance _windowAppearance;
     FrameMetrics _metrics;
     bool _textInputFocusedThisFrame = false;
     bool _previousTextInputFocused = false;
     bool _uiDevMode = false;
+    DevToolsState _devToolsState;
+    std::unique_ptr<LiveDebugBridge> _liveDebugBridge;
 
     uint64_t _hoveredId = 0;
     uint64_t _activeId = 0;
     uint64_t _focusedId = 0;
     uint64_t _draggingScrollbarId = 0;
     float _scrollbarDragOffset = 0.0f;
+    bool _draggingScrollbarHorizontal = false;
     uint64_t _lastWidgetId = 0;
     Rect _lastWidgetBounds;
     bool _lastWidgetHovered = false;
@@ -334,6 +556,11 @@ private:
     CursorKind _activeCursor = CursorKind::Default;
 
     Vec2 _viewportSize;
+    Vec2 _framebufferSize;
+    Vec2 _referenceResolution = Vec2(1280.0f, 720.0f);
+    ScaleMode _scaleMode = ScaleMode::FixedLogical;
+    float _viewportScale = 1.0f;
+    float _effectiveScale = 1.0f;
     float _rootFontSize = kDefaultRootFontSize;
     float _deltaTime = kDefaultFrameDeltaSeconds;
     uint64_t _frameIndex = 0;

@@ -114,29 +114,54 @@ ComputedStyle::RareData* cloneRareData(
     void* mem = targetArena->allocateBytes(
         sizeof(ComputedStyle::RareData),
         alignof(ComputedStyle::RareData));
-    return new (mem) ComputedStyle::RareData(src);
+    ComputedStyle::RareData* cloned = new (mem) ComputedStyle::RareData(src);
+    if (cloned->flexBasis.isSet()) {
+        targetArena->registerDestructor(cloned);
+    }
+    return cloned;
 }
 
 void copyInheritedRare(ComputedStyle::RareData& dst, const ComputedStyle::RareData& src) {
     dst.accentColor = src.accentColor;
     dst.caretColor = src.caretColor;
     dst.selectionColor = src.selectionColor;
+    dst.decorationStyle = src.decorationStyle;
+    dst.decorationColor = src.decorationColor;
+    dst.hasDecorationColor = src.hasDecorationColor;
+    dst.textIndent = src.textIndent;
+    dst.wordSpacing = src.wordSpacing;
+    dst.textBoxTrim = src.textBoxTrim;
     dst.textShadow = src.textShadow;
+    dst.fontStyle = src.fontStyle;
     dst.tabularNums = src.tabularNums;
+    dst.ligatures = src.ligatures;
+    dst.kerning = src.kerning;
     dst.textTransform = src.textTransform;
     dst.whiteSpace = src.whiteSpace;
     dst.userSelect = src.userSelect;
+    dst.userSelectExplicit = src.userSelectExplicit;
+    dst.visibilityMode = src.visibilityMode;
     dst.hasInheritedOverrides = src.hasInheritedOverrides;
 }
 
 bool hasComputedRareProperties(const Style::RareData& r) {
-    return r.aspectRatio.has_value() || r.objectFit.has_value() ||
+    return r.boxSizing.has_value() || r.zoomFactor.has_value() ||
+        r.aspectRatio.has_value() || r.objectFit.has_value() ||
+        r.backgroundImageTexture.has_value() || r.backgroundImagePath.has_value() ||
+        r.backgroundImageTint.isSet() ||
+        r.nineSliceTexture.has_value() || r.nineSliceTint.isSet() ||
         r.outlineWidth.isSet() || r.outlineColor.isSet() || r.outlineOffset.isSet() ||
+        r.insetRingWidth.isSet() || r.insetRingColor.isSet() ||
+        r.borderTopWidth.isSet() || r.borderRightWidth.isSet() ||
+        r.borderBottomWidth.isSet() || r.borderLeftWidth.isSet() ||
         r.accentColor.isSet() || r.caretColor.isSet() || r.selectionColor.isSet() ||
         r.divideWidth.isSet() || r.divideColor.isSet() ||
-        r.gridColumns.has_value() || r.gridAutoFlowDense.has_value() ||
+        r.justifySelf.has_value() ||
+        r.gridColumns.has_value() || r.gridRows.has_value() || r.gridAutoFlowDense.has_value() ||
+        r.order.has_value() || r.flexBasis.isSet() ||
         r.columnStart.has_value() || r.columnEnd.has_value() ||
         r.rowStart.has_value() || r.rowEnd.has_value() ||
+        r.columnSpan.has_value() || r.rowSpan.has_value() ||
         r.squircle.has_value() || r.clipShape.has_value() ||
         r.maskFadeTop.has_value() || r.maskFadeBottom.has_value() ||
         r.outerShadow.has_value() || r.secondaryShadow.has_value() ||
@@ -145,16 +170,23 @@ bool hasComputedRareProperties(const Style::RareData& r) {
         r.grayscale.has_value() || r.saturate.has_value() || r.contrast.has_value() ||
         r.hueRotateDegrees.has_value() || r.sepia.has_value() || r.invert.has_value() ||
         r.blendMode.has_value() ||
+        r.textDecorationColor.isSet() || r.textDecorationStyle.has_value() ||
         r.underlineOffset.has_value() || r.decorationThickness.has_value() ||
-        r.textTransform.has_value() || r.tabularNums.has_value() || r.whiteSpace.has_value() ||
+        r.textIndent.isSet() || r.wordSpacing.isSet() || r.textBoxTrim.has_value() ||
+        r.fontStyle.has_value() ||
+        r.textTransform.has_value() || r.tabularNums.has_value() ||
+        r.ligatures.has_value() || r.kerning.has_value() || r.whiteSpace.has_value() ||
         r.textGradient.isSet() || r.ellipsis.has_value() || r.lineClamp.has_value() ||
         r.textBalance.has_value() ||
         r.rotateXDegrees.has_value() || r.rotateYDegrees.has_value() ||
         r.skewDegrees.has_value() || r.perspective.has_value() || r.transformOrigin.has_value() ||
-        r.overflow.has_value() || r.smoothScroll.has_value() || r.scrollSnap.has_value() ||
-        r.scrollSnapAlign.has_value() || r.overscrollContain.has_value() ||
+        r.overflow.has_value() || r.overflowX.has_value() || r.overflowY.has_value() ||
+        r.smoothScroll.has_value() || r.scrollSnap.has_value() ||
+        r.scrollSnapAlign.has_value() || r.scrollMargin.isSet() || r.scrollPadding.isSet() ||
+        r.overscrollContain.has_value() ||
         r.scrollbarWidth.has_value() || r.scrollbarColor.isSet() ||
         r.scrollbarGutterStable.has_value() || r.userSelect.has_value() ||
+        r.visibilityMode.has_value() ||
         r.anchorName.has_value() || r.positionAnchor.has_value() ||
         r.positionAreaY.has_value() || r.positionAreaX.has_value() ||
         r.windowDragRegion.has_value();
@@ -252,6 +284,11 @@ ShapeStyle ComputedStyle::toShapeStyle() const {
     shape.background = background;
     shape.radii = radii;
     shape.borderWidth = borderWidth;
+    shape.borderTop = rare->borderWidths.top;
+    shape.borderRight = rare->borderWidths.right;
+    shape.borderBottom = rare->borderWidths.bottom;
+    shape.borderLeft = rare->borderWidths.left;
+    shape.hasPerSideBorder = rare->hasPerSideBorder;
     shape.borderColor = borderColor;
     shape.borderStyle = borderStyle;
     shape.outlineWidth = rare->outlineWidth;
@@ -271,6 +308,7 @@ TextStyle ComputedStyle::toTextStyle() const {
     text.fontFamily.assign(fontFamily);
     text.fontSize = fontSize;
     text.fontWeight = fontWeight;
+    text.italic = rare->fontStyle == FontStyle::Italic;
     text.lineHeightMultiplier = lineHeight;
     text.letterSpacing = letterSpacing;
     text.align = textAlign;
@@ -282,11 +320,19 @@ TextStyle ComputedStyle::toTextStyle() const {
     text.lineClamp = rare->lineClamp;
     text.balance = rare->textBalance;
     text.decoration = textDecoration;
+    text.decorationStyle = rare->decorationStyle;
+    text.decorationColor = rare->decorationColor.withOpacity(opacity);
+    text.hasDecorationColor = rare->hasDecorationColor;
     text.underlineOffset = rare->underlineOffset;
     text.decorationThickness = rare->decorationThickness;
+    text.textIndent = rare->textIndent;
+    text.wordSpacing = rare->wordSpacing;
+    text.textBoxTrim = rare->textBoxTrim;
     text.transform = rare->textTransform;
     text.whiteSpace = rare->whiteSpace;
     text.tabularNums = rare->tabularNums;
+    text.ligatures = rare->ligatures;
+    text.kerning = rare->kerning;
     text.gradientFill = rare->textGradient;
     return text;
 }
@@ -415,16 +461,20 @@ void ComputedStyle::resolveInto(
         !effective._height.isIntrinsicKeyword()) {
         out.height = std::max(0.0f, effective._height.resolve(vertEval));
     }
-    if (effective._minWidth.isSet() && !effective._minWidth.isAuto()) {
+    if (effective._minWidth.isSet() && !effective._minWidth.isAuto() &&
+        !effective._minWidth.isIntrinsicKeyword()) {
         out.minWidth = std::max(0.0f, effective._minWidth.resolve(horizEval));
     }
-    if (effective._maxWidth.isSet() && !effective._maxWidth.isAuto()) {
+    if (effective._maxWidth.isSet() && !effective._maxWidth.isAuto() &&
+        !effective._maxWidth.isIntrinsicKeyword()) {
         out.maxWidth = std::max(0.0f, effective._maxWidth.resolve(horizEval));
     }
-    if (effective._minHeight.isSet() && !effective._minHeight.isAuto()) {
+    if (effective._minHeight.isSet() && !effective._minHeight.isAuto() &&
+        !effective._minHeight.isIntrinsicKeyword()) {
         out.minHeight = std::max(0.0f, effective._minHeight.resolve(vertEval));
     }
-    if (effective._maxHeight.isSet() && !effective._maxHeight.isAuto()) {
+    if (effective._maxHeight.isSet() && !effective._maxHeight.isAuto() &&
+        !effective._maxHeight.isIntrinsicKeyword()) {
         out.maxHeight = std::max(0.0f, effective._maxHeight.resolve(vertEval));
     }
 
@@ -555,6 +605,12 @@ void ComputedStyle::resolveInto(
     if (styleRare->scale.has_value()) {
         out.scale = *styleRare->scale;
     }
+    if (styleRare->scaleX.has_value()) {
+        out.scale.x = *styleRare->scaleX;
+    }
+    if (styleRare->scaleY.has_value()) {
+        out.scale.y = *styleRare->scaleY;
+    }
     if (styleRare->rotateDegrees.has_value()) {
         out.rotateDegrees = *styleRare->rotateDegrees;
     }
@@ -571,12 +627,53 @@ void ComputedStyle::resolveInto(
     bool wroteInherited = dst->hasInheritedOverrides;
     bool wroteOwnBox = false;
 
+    if (styleRare->boxSizing.has_value()) {
+        dst->boxSizing = *styleRare->boxSizing;
+        wroteOwnBox = true;
+    }
+    if (styleRare->zoomFactor.has_value()) {
+        dst->zoomFactor = std::max(0.05f, *styleRare->zoomFactor);
+        wroteOwnBox = true;
+    }
+
     if (styleRare->aspectRatio.has_value()) {
         dst->aspectRatio = styleRare->aspectRatio;
         wroteOwnBox = true;
     }
     if (styleRare->objectFit.has_value()) {
         dst->objectFit = *styleRare->objectFit;
+        wroteOwnBox = true;
+    }
+    if (styleRare->backgroundImageTexture.has_value()) {
+        dst->backgroundImageTexture = *styleRare->backgroundImageTexture;
+        wroteOwnBox = true;
+    }
+    if (styleRare->backgroundImagePath.has_value()) {
+        dst->backgroundImagePath = *styleRare->backgroundImagePath;
+        wroteOwnBox = true;
+    }
+    if (styleRare->backgroundImageFit.has_value()) {
+        dst->backgroundImageFit = *styleRare->backgroundImageFit;
+        wroteOwnBox = true;
+    }
+    if (styleRare->backgroundImageTint.isSet()) {
+        dst->backgroundImageTint = styleRare->backgroundImageTint.resolve(activeTheme, context.store);
+        wroteOwnBox = true;
+    }
+    if (styleRare->nineSliceTexture.has_value()) {
+        dst->nineSliceTexture = *styleRare->nineSliceTexture;
+        dst->nineSliceInsets = EdgeValues{
+            styleRare->nineSliceTop,
+            styleRare->nineSliceRight,
+            styleRare->nineSliceBottom,
+            styleRare->nineSliceLeft};
+        if (styleRare->nineSliceTextureSize.has_value()) {
+            dst->nineSliceTextureSize = *styleRare->nineSliceTextureSize;
+        }
+        wroteOwnBox = true;
+    }
+    if (styleRare->nineSliceTint.isSet()) {
+        dst->nineSliceTint = styleRare->nineSliceTint.resolve(activeTheme, context.store);
         wroteOwnBox = true;
     }
     if (styleRare->outlineWidth.isSet()) {
@@ -589,6 +686,33 @@ void ComputedStyle::resolveInto(
     }
     if (styleRare->outlineOffset.isSet()) {
         dst->outlineOffset = styleRare->outlineOffset.resolve(horizEval, 0.0f);
+        wroteOwnBox = true;
+    }
+    if (styleRare->insetRingWidth.isSet()) {
+        dst->insetRingWidth = std::max(0.0f, styleRare->insetRingWidth.resolve(horizEval, 0.0f));
+        wroteOwnBox = true;
+    }
+    if (styleRare->insetRingColor.isSet()) {
+        dst->insetRingColor = styleRare->insetRingColor.resolve(activeTheme, context.store);
+        wroteOwnBox = true;
+    }
+    if (styleRare->borderTopWidth.isSet() ||
+        styleRare->borderRightWidth.isSet() ||
+        styleRare->borderBottomWidth.isSet() ||
+        styleRare->borderLeftWidth.isSet()) {
+        dst->hasPerSideBorder = true;
+        dst->borderWidths.top = styleRare->borderTopWidth.isSet()
+            ? std::max(0.0f, styleRare->borderTopWidth.resolve(vertEval, 0.0f))
+            : out.borderWidth;
+        dst->borderWidths.right = styleRare->borderRightWidth.isSet()
+            ? std::max(0.0f, styleRare->borderRightWidth.resolve(horizEval, 0.0f))
+            : out.borderWidth;
+        dst->borderWidths.bottom = styleRare->borderBottomWidth.isSet()
+            ? std::max(0.0f, styleRare->borderBottomWidth.resolve(vertEval, 0.0f))
+            : out.borderWidth;
+        dst->borderWidths.left = styleRare->borderLeftWidth.isSet()
+            ? std::max(0.0f, styleRare->borderLeftWidth.resolve(horizEval, 0.0f))
+            : out.borderWidth;
         wroteOwnBox = true;
     }
     if (styleRare->accentColor.isSet()) {
@@ -611,25 +735,53 @@ void ComputedStyle::resolveInto(
         dst->divideColor = styleRare->divideColor.resolve(activeTheme, context.store);
         wroteOwnBox = true;
     }
+    if (styleRare->justifySelf.has_value()) {
+        dst->justifySelf = *styleRare->justifySelf;
+        wroteOwnBox = true;
+    }
 
-    if (styleRare->gridColumns.has_value() && context.gridTemplates != nullptr) {
+    auto appendGridTemplate = [&](const GridTemplate& tmpl) -> int32_t {
+        if (context.gridTemplates == nullptr) {
+            return -1;
+        }
         if (context.gridTemplateCount != nullptr) {
             const size_t idx = *context.gridTemplateCount;
             *context.gridTemplateCount = idx + 1;
             if (idx >= context.gridTemplates->size()) {
-                context.gridTemplates->push_back(*styleRare->gridColumns);
+                context.gridTemplates->push_back(tmpl);
             } else {
-                (*context.gridTemplates)[idx] = *styleRare->gridColumns;
+                (*context.gridTemplates)[idx] = tmpl;
             }
-            dst->gridTemplateIndex = static_cast<int32_t>(idx);
-        } else {
-            dst->gridTemplateIndex = static_cast<int32_t>(context.gridTemplates->size());
-            context.gridTemplates->push_back(*styleRare->gridColumns);
+            return static_cast<int32_t>(idx);
         }
+        const int32_t idx = static_cast<int32_t>(context.gridTemplates->size());
+        context.gridTemplates->push_back(tmpl);
+        return idx;
+    };
+
+    if (styleRare->gridColumns.has_value() && context.gridTemplates != nullptr) {
+        dst->gridTemplateIndex = appendGridTemplate(*styleRare->gridColumns);
+        wroteOwnBox = true;
+    }
+    if (styleRare->gridRows.has_value() && context.gridTemplates != nullptr) {
+        dst->gridRowTemplateIndex = appendGridTemplate(*styleRare->gridRows);
         wroteOwnBox = true;
     }
     if (styleRare->gridAutoFlowDense.has_value()) {
         dst->gridAutoFlowDense = *styleRare->gridAutoFlowDense;
+        wroteOwnBox = true;
+    }
+    if (styleRare->order.has_value()) {
+        dst->order = *styleRare->order;
+        wroteOwnBox = true;
+    }
+    if (styleRare->flexBasis.isSet()) {
+        const bool wasUnset = !dst->flexBasis.isSet();
+        dst->flexBasis = styleRare->flexBasis;
+        if (wasUnset) {
+            FrameArena* targetArena = context.arena != nullptr ? context.arena : &fallbackRareArena();
+            targetArena->registerDestructor(dst);
+        }
         wroteOwnBox = true;
     }
     if (styleRare->columnStart.has_value()) {
@@ -646,6 +798,14 @@ void ComputedStyle::resolveInto(
     }
     if (styleRare->rowEnd.has_value()) {
         dst->rowEnd = *styleRare->rowEnd;
+        wroteOwnBox = true;
+    }
+    if (styleRare->columnSpan.has_value()) {
+        dst->columnSpan = std::max(1, *styleRare->columnSpan);
+        wroteOwnBox = true;
+    }
+    if (styleRare->rowSpan.has_value()) {
+        dst->rowSpan = std::max(1, *styleRare->rowSpan);
         wroteOwnBox = true;
     }
 
@@ -723,6 +883,15 @@ void ComputedStyle::resolveInto(
         wroteOwnBox = true;
     }
 
+    if (styleRare->textDecorationColor.isSet()) {
+        dst->decorationColor = styleRare->textDecorationColor.resolve(activeTheme, context.store);
+        dst->hasDecorationColor = true;
+        wroteInherited = true;
+    }
+    if (styleRare->textDecorationStyle.has_value()) {
+        dst->decorationStyle = *styleRare->textDecorationStyle;
+        wroteInherited = true;
+    }
     if (styleRare->underlineOffset.has_value()) {
         dst->underlineOffset = *styleRare->underlineOffset;
         wroteOwnBox = true;
@@ -731,12 +900,36 @@ void ComputedStyle::resolveInto(
         dst->decorationThickness = std::max(0.5f, *styleRare->decorationThickness);
         wroteOwnBox = true;
     }
+    if (styleRare->textIndent.isSet()) {
+        dst->textIndent = styleRare->textIndent.resolve(horizEval, 0.0f);
+        wroteInherited = true;
+    }
+    if (styleRare->wordSpacing.isSet()) {
+        dst->wordSpacing = styleRare->wordSpacing.resolve(horizEval, 0.0f);
+        wroteInherited = true;
+    }
+    if (styleRare->textBoxTrim.has_value()) {
+        dst->textBoxTrim = *styleRare->textBoxTrim;
+        wroteInherited = true;
+    }
+    if (styleRare->fontStyle.has_value()) {
+        dst->fontStyle = *styleRare->fontStyle;
+        wroteInherited = true;
+    }
     if (styleRare->textTransform.has_value()) {
         dst->textTransform = *styleRare->textTransform;
         wroteInherited = true;
     }
     if (styleRare->tabularNums.has_value()) {
         dst->tabularNums = *styleRare->tabularNums;
+        wroteInherited = true;
+    }
+    if (styleRare->ligatures.has_value()) {
+        dst->ligatures = *styleRare->ligatures;
+        wroteInherited = true;
+    }
+    if (styleRare->kerning.has_value()) {
+        dst->kerning = *styleRare->kerning;
         wroteInherited = true;
     }
     if (styleRare->whiteSpace.has_value()) {
@@ -785,6 +978,14 @@ void ComputedStyle::resolveInto(
         dst->overflow = *styleRare->overflow;
         wroteOwnBox = true;
     }
+    if (styleRare->overflowX.has_value()) {
+        dst->overflowX = *styleRare->overflowX;
+        wroteOwnBox = true;
+    }
+    if (styleRare->overflowY.has_value()) {
+        dst->overflowY = *styleRare->overflowY;
+        wroteOwnBox = true;
+    }
     if (styleRare->smoothScroll.has_value()) {
         dst->smoothScroll = *styleRare->smoothScroll;
         wroteOwnBox = true;
@@ -797,6 +998,14 @@ void ComputedStyle::resolveInto(
         dst->scrollSnapAlign = *styleRare->scrollSnapAlign;
         wroteOwnBox = true;
     }
+    if (styleRare->scrollMargin.isSet()) {
+        dst->scrollMargin = std::max(0.0f, styleRare->scrollMargin.resolve(vertEval, 0.0f));
+        wroteOwnBox = true;
+    }
+    if (styleRare->scrollPadding.isSet()) {
+        dst->scrollPadding = std::max(0.0f, styleRare->scrollPadding.resolve(vertEval, 0.0f));
+        wroteOwnBox = true;
+    }
     if (styleRare->overscrollContain.has_value()) {
         dst->overscrollContain = *styleRare->overscrollContain;
         wroteOwnBox = true;
@@ -805,8 +1014,16 @@ void ComputedStyle::resolveInto(
         dst->scrollbarWidth = *styleRare->scrollbarWidth;
         wroteOwnBox = true;
     }
+    const bool anyScrollOverflow = dst->overflow == OverflowMode::Scroll ||
+        dst->overflowX == OverflowMode::Scroll ||
+        dst->overflowY == OverflowMode::Scroll;
     if (styleRare->scrollbarColor.isSet()) {
         dst->scrollbarColor = styleRare->scrollbarColor.resolve(activeTheme, context.store);
+        wroteOwnBox = true;
+    } else if (anyScrollOverflow) {
+        dst->scrollbarColor = activeTheme == Theme::Light
+            ? Color(0.32f, 0.36f, 0.44f, 1.0f)
+            : Color(0.58f, 0.62f, 0.72f, 1.0f);
         wroteOwnBox = true;
     }
     if (styleRare->scrollbarGutterStable.has_value()) {
@@ -815,6 +1032,11 @@ void ComputedStyle::resolveInto(
     }
     if (styleRare->userSelect.has_value()) {
         dst->userSelect = *styleRare->userSelect;
+        dst->userSelectExplicit = *styleRare->userSelect;
+        wroteInherited = true;
+    }
+    if (styleRare->visibilityMode.has_value()) {
+        dst->visibilityMode = *styleRare->visibilityMode;
         wroteInherited = true;
     }
 
@@ -837,6 +1059,44 @@ void ComputedStyle::resolveInto(
     if (styleRare->windowDragRegion.has_value()) {
         dst->windowDragRegion = *styleRare->windowDragRegion;
         wroteOwnBox = true;
+    }
+
+    if (styleRare->zoomFactor.has_value() && dst->zoomFactor != 1.0f) {
+        const float z = dst->zoomFactor;
+        out.fontSize = std::max(1.0f, out.fontSize * z);
+        if (out.width.has_value()) {
+            *out.width *= z;
+        }
+        if (out.height.has_value()) {
+            *out.height *= z;
+        }
+        out.minWidth *= z;
+        if (out.maxWidth.has_value()) {
+            *out.maxWidth *= z;
+        }
+        out.minHeight *= z;
+        if (out.maxHeight.has_value()) {
+            *out.maxHeight *= z;
+        }
+        out.padding.top *= z;
+        out.padding.right *= z;
+        out.padding.bottom *= z;
+        out.padding.left *= z;
+        out.margin.top *= z;
+        out.margin.right *= z;
+        out.margin.bottom *= z;
+        out.margin.left *= z;
+        out.borderWidth *= z;
+        dst->borderWidths.top *= z;
+        dst->borderWidths.right *= z;
+        dst->borderWidths.bottom *= z;
+        dst->borderWidths.left *= z;
+        out.radii.topLeft *= z;
+        out.radii.topRight *= z;
+        out.radii.bottomRight *= z;
+        out.radii.bottomLeft *= z;
+        out.rowGap *= z;
+        out.columnGap *= z;
     }
 
     dst->hasInheritedOverrides = wroteInherited;

@@ -28,6 +28,15 @@ public:
 
     bool isValid() const;
     void render(ID3D11DeviceContext* overrideContext = nullptr);
+    bool renderToWindow(
+        void* nativeWindowHandle,
+        int width,
+        int height,
+        const RenderPlan& plan,
+        bool present = true,
+        ID3D11DeviceContext* overrideContext = nullptr);
+    void destroyPopupSwapchain(void* nativeWindowHandle);
+    void enableNativePopupWindows(bool enabled = true);
 
     void setPreserveHostState(bool preserve);
     void setBackdropTexture(TextureId textureId);
@@ -50,7 +59,19 @@ private:
     void syncFontAtlasTexture(ID3D11DeviceContext* ctx);
     bool ensureVertexAndIndexCapacity(size_t vertexCount, size_t indexCount, size_t effectVertexCount);
     bool ensureRenderTarget(RenderTargetSlot& slot, int width, int height, DXGI_FORMAT format);
-    bool ensureOffscreenTargets();
+    bool ensureOffscreenTargets(const RenderPlan& plan);
+    void executePlan(
+        ID3D11DeviceContext* ctx,
+        const RenderPlan& plan,
+        ID3D11RenderTargetView* rootRtv,
+        ID3D11DepthStencilView* rootDsv);
+
+    struct PopupSwapchainSlot {
+        Microsoft::WRL::ComPtr<IDXGISwapChain> swapChain;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+        int width = 0;
+        int height = 0;
+    };
 
     Context& _context;
     Microsoft::WRL::ComPtr<ID3D11Device> _device;
@@ -95,6 +116,7 @@ private:
 
     TextureId _nextTextureId = 100;
     std::unordered_map<TextureId, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> _userTextures;
+    std::unordered_map<uintptr_t, PopupSwapchainSlot> _popupSwapchains;
     bool _isInitialized = false;
 };
 }

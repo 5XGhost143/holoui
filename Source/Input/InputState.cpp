@@ -145,4 +145,17 @@ bool InputState::isAltDown() const {
 std::string_view InputState::textInput() const {
     return _textInput;
 }
+
+void InputState::setCompositionText(std::string_view utf8Preedit, int cursorOffset) {
+    _compositionText.assign(utf8Preedit);
+    _compositionCursorOffset = cursorOffset;
+}
+
+std::string_view InputState::compositionText() const {
+    return _compositionText;
+}
+
+int InputState::compositionCursorOffset() const {
+    return _compositionCursorOffset;
+}
 }

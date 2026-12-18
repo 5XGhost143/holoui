@@ -231,4 +231,95 @@ float StyleStore::resolveLengthVar(
     }
     return fallbackPixels;
 }
+
+std::string StyleStore::exportThemeJson() const {
+    std::string out = "{\n  \"colors\": {\n";
+    const std::vector<std::string> colNames = colorVarNames();
+    for (size_t i = 0; i < colNames.size(); i++) {
+        const Color c = resolveColorVar(colNames[i]);
+        char hexBuf[16]{};
+        const int r = static_cast<int>(std::clamp(c.r, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const int g = static_cast<int>(std::clamp(c.g, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const int b = static_cast<int>(std::clamp(c.b, 0.0f, 1.0f) * 255.0f + 0.5f);
+        const int a = static_cast<int>(std::clamp(c.a, 0.0f, 1.0f) * 255.0f + 0.5f);
+        std::snprintf(hexBuf, sizeof(hexBuf), "#%02x%02x%02x%02x", r, g, b, a);
+        out += "    \"" + colNames[i] + "\": \"" + hexBuf + "\"";
+        if (i + 1 < colNames.size()) {
+            out.push_back(',');
+        }
+        out.push_back('\n');
+    }
+    out += "  },\n  \"lengths\": {\n";
+    const std::vector<std::string> lenNames = lengthVarNames();
+    LengthEvalContext lenCtx;
+    for (size_t i = 0; i < lenNames.size(); i++) {
+        const float px = resolveLengthVar(lenNames[i], lenCtx, 0.0f);
+        char numBuf[32]{};
+        std::snprintf(numBuf, sizeof(numBuf), "%.2f", static_cast<double>(px));
+        out += "    \"" + lenNames[i] + "\": " + numBuf;
+        if (i + 1 < lenNames.size()) {
+            out.push_back(',');
+        }
+        out.push_back('\n');
+    }
+    out += "  }\n}\n";
+    return out;
+}
+
+bool StyleStore::importThemeJson(std::string_view json) {
+    if (json.empty()) {
+        return false;
+    }
+    size_t updated = 0;
+    size_t pos = 0;
+    while (pos < json.size()) {
+        const size_t q1 = json.find('"', pos);
+        if (q1 == std::string_view::npos) {
+            break;
+        }
+        const size_t q2 = json.find('"', q1 + 1);
+        if (q2 == std::string_view::npos) {
+            break;
+        }
+        const std::string_view key = json.substr(q1 + 1, q2 - q1 - 1);
+        pos = q2 + 1;
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' ||
+            json[pos] == '\r')) {
+            pos += 1;
+        }
+        if (pos >= json.size() || json[pos] != ':') {
+            continue;
+        }
+        pos += 1;
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' ||
+            json[pos] == '\r')) {
+            pos += 1;
+        }
+        if (pos >= json.size()) {
+            break;
+        }
+        if (json[pos] == '"') {
+            const size_t vEnd = json.find('"', pos + 1);
+            if (vEnd == std::string_view::npos) {
+                break;
+            }
+            const std::string_view hex = json.substr(pos + 1, vEnd - pos - 1);
+            if (!hex.empty() && hex[0] == '#') {
+                setColorVar(key, hex);
+                updated += 1;
+            }
+            pos = vEnd + 1;
+        } else if (json[pos] != '{' && json[pos] != '[') {
+            const std::string numSlice(json.substr(pos, std::min<size_t>(32, json.size() - pos)));
+            char* endPtr = nullptr;
+            const float px = std::strtof(numSlice.c_str(), &endPtr);
+            if (endPtr != numSlice.c_str()) {
+                setLengthVar(key, Length::px(px));
+                updated += 1;
+                pos += static_cast<size_t>(endPtr - numSlice.c_str());
+            }
+        }
+    }
+    return updated > 0;
+}
 }

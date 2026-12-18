@@ -1,4 +1,4 @@
-#include "Core/Holo.h"
+#include "HoloUI.h"
 #include "TestRegistry.h"
 
 #if defined(HOLO_HAS_VULKAN)

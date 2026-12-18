@@ -1,5 +1,6 @@
 #include "Text/TextLayout.h"
 
+#include "Text/TextShaper.h"
 #include "Text/Utf8.h"
 
 #include <algorithm>
@@ -22,6 +23,13 @@ constexpr uint64_t kFnvPrime = 1099511628211ULL;
 struct ShapedChar {
     uint32_t codepoint = 0;
     AtlasGlyph glyph;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    float advanceDeltaX = 0.0f;
+    uint32_t clusterByte = 0;
+    uint8_t bidiLevel = 0;
+    bool isMark = false;
+    bool glyphPreShaped = false;
 };
 
 struct SpanRange {
@@ -54,7 +62,11 @@ uint64_t hashMixFloat(uint64_t h, float value) {
     return hashMixU64(h, static_cast<uint64_t>(bits));
 }
 
-uint64_t hashTextLayoutKey(std::string_view text, const TextStyle& style, float maxWidth) {
+uint64_t hashTextLayoutKey(
+    std::string_view text,
+    const TextStyle& style,
+    float maxWidth,
+    float rasterScale) {
     uint64_t h = kFnvOffset;
     for (char ch : text) {
         h ^= static_cast<uint8_t>(ch);
@@ -67,6 +79,7 @@ uint64_t hashTextLayoutKey(std::string_view text, const TextStyle& style, float 
     }
     h = hashMixFloat(h, style.fontSize);
     h = hashMixU64(h, static_cast<uint64_t>(style.fontWeight));
+    h = hashMixU64(h, style.italic ? 1ULL : 0ULL);
     h = hashMixFloat(h, style.lineHeightMultiplier);
     h = hashMixFloat(h, style.letterSpacing);
     h = hashMixU64(h, static_cast<uint64_t>(style.align));
@@ -75,12 +88,19 @@ uint64_t hashTextLayoutKey(std::string_view text, const TextStyle& style, float 
     h = hashMixU64(h, static_cast<uint64_t>(style.lineClamp));
     h = hashMixU64(h, style.balance ? 1ULL : 0ULL);
     h = hashMixU64(h, static_cast<uint64_t>(style.decoration));
+    h = hashMixU64(h, static_cast<uint64_t>(style.decorationStyle));
     h = hashMixFloat(h, style.underlineOffset);
     h = hashMixFloat(h, style.decorationThickness);
+    h = hashMixFloat(h, style.textIndent);
+    h = hashMixFloat(h, style.wordSpacing);
+    h = hashMixU64(h, style.textBoxTrim ? 1ULL : 0ULL);
     h = hashMixU64(h, static_cast<uint64_t>(style.transform));
     h = hashMixU64(h, static_cast<uint64_t>(style.whiteSpace));
     h = hashMixU64(h, style.tabularNums ? 1ULL : 0ULL);
+    h = hashMixU64(h, style.ligatures ? 1ULL : 0ULL);
+    h = hashMixU64(h, style.kerning ? 1ULL : 0ULL);
     h = hashMixFloat(h, maxWidth);
+    h = hashMixFloat(h, rasterScale);
     return h == 0 ? 1 : h;
 }
 
@@ -88,6 +108,7 @@ bool textLayoutMatches(const TextStyle& cached, const TextStyle& query) {
     return cached.fontFamily == query.fontFamily &&
         cached.fontSize == query.fontSize &&
         cached.fontWeight == query.fontWeight &&
+        cached.italic == query.italic &&
         cached.lineHeightMultiplier == query.lineHeightMultiplier &&
         cached.letterSpacing == query.letterSpacing &&
         cached.align == query.align &&
@@ -96,11 +117,17 @@ bool textLayoutMatches(const TextStyle& cached, const TextStyle& query) {
         cached.lineClamp == query.lineClamp &&
         cached.balance == query.balance &&
         cached.decoration == query.decoration &&
+        cached.decorationStyle == query.decorationStyle &&
         cached.underlineOffset == query.underlineOffset &&
         cached.decorationThickness == query.decorationThickness &&
+        cached.textIndent == query.textIndent &&
+        cached.wordSpacing == query.wordSpacing &&
+        cached.textBoxTrim == query.textBoxTrim &&
         cached.transform == query.transform &&
         cached.whiteSpace == query.whiteSpace &&
-        cached.tabularNums == query.tabularNums;
+        cached.tabularNums == query.tabularNums &&
+        cached.ligatures == query.ligatures &&
+        cached.kerning == query.kerning;
 }
 
 bool isWhitespace(uint32_t cp) {
@@ -154,7 +181,8 @@ float computeTabularDigitAdvance(
             primarySlot,
             digit,
             style.fontSize,
-            style.fontWeight);
+            style.fontWeight,
+            style.italic);
         maxAdvance = std::max(maxAdvance, glyph.advanceX);
     }
     return maxAdvance;
@@ -164,7 +192,11 @@ float pairKerning(
     const FontAtlas& atlas,
     const ShapedChar& left,
     const ShapedChar& right,
-    float fontSize) {
+    float fontSize,
+    bool kerningEnabled) {
+    if (!kerningEnabled || left.isMark || right.isMark || left.advanceDeltaX != 0.0f) {
+        return 0.0f;
+    }
     if (left.glyph.fontSlot != right.glyph.fontSlot) {
         return 0.0f;
     }
@@ -180,20 +212,90 @@ float measureSequenceWidth(
     float fontSize,
     float letterSpacing,
     const ShapedChar* chars,
-    size_t count) {
+    size_t count,
+    float wordSpacing = 0.0f,
+    bool kerningEnabled = true) {
     if (count == 0) {
         return 0.0f;
     }
 
     float width = 0.0f;
+    size_t prevBase = 0;
+    bool hasPrevBase = false;
     for (size_t i = 0; i < count; i++) {
-        if (i > 0) {
-            width += pairKerning(atlas, chars[i - 1], chars[i], fontSize);
+        if (chars[i].isMark) {
+            continue;
+        }
+        if (hasPrevBase) {
+            width += pairKerning(atlas, chars[prevBase], chars[i], fontSize, kerningEnabled);
             width += letterSpacing;
         }
-        width += chars[i].glyph.advanceX;
+        width += chars[i].glyph.advanceX + chars[i].advanceDeltaX;
+        if (isWhitespace(chars[i].codepoint)) {
+            width += wordSpacing;
+        }
+        prevBase = i;
+        hasPrevBase = true;
     }
     return width;
+}
+
+void reorderLineCharsVisual(
+    FontAtlas& atlas,
+    uint32_t primarySlot,
+    const TextStyle& style,
+    ShapedChar* chars,
+    size_t count) {
+    if (chars == nullptr || count <= 1) {
+        return;
+    }
+    bool hasRtl = false;
+    for (size_t i = 0; i < count; i++) {
+        if ((chars[i].bidiLevel % 2u) == 1u) {
+            hasRtl = true;
+            break;
+        }
+    }
+    if (!hasRtl) {
+        return;
+    }
+
+    std::vector<ShapedGlyphEntry> entries(count);
+    std::vector<size_t> origIndex(count);
+    for (size_t i = 0; i < count; i++) {
+        entries[i].codepoint = chars[i].codepoint;
+        entries[i].glyphIndex = chars[i].glyph.glyphIndex;
+        entries[i].fontSlot = chars[i].glyph.fontSlot;
+        entries[i].clusterByte = static_cast<uint32_t>(i);
+        entries[i].offsetX = chars[i].offsetX;
+        entries[i].offsetY = chars[i].offsetY;
+        entries[i].advanceDeltaX = chars[i].advanceDeltaX;
+        entries[i].bidiLevel = chars[i].bidiLevel;
+        entries[i].isMark = chars[i].isMark;
+        entries[i].glyphPreShaped = chars[i].glyphPreShaped;
+        origIndex[i] = i;
+    }
+
+    TextShaper::reorderVisualLine(entries.data(), entries.size());
+
+    std::vector<ShapedChar> reordered(count);
+    for (size_t i = 0; i < count; i++) {
+        ShapedChar c = chars[entries[i].clusterByte];
+        if (entries[i].codepoint != c.codepoint) {
+            c.codepoint = entries[i].codepoint;
+            c.glyphPreShaped = false;
+            c.glyph = atlas.queryGlyphForSlot(
+                primarySlot,
+                c.codepoint,
+                style.fontSize,
+                style.fontWeight,
+                style.italic);
+        }
+        reordered[i] = c;
+    }
+    for (size_t i = 0; i < count; i++) {
+        chars[i] = reordered[i];
+    }
 }
 
 void trimTrailingSpaces(std::vector<ShapedChar>& chars, size_t lineOffset, size_t& count) {
@@ -213,7 +315,8 @@ void buildEllipsisTokens(
         primarySlot,
         kEllipsisCodepoint,
         style.fontSize,
-        style.fontWeight);
+        style.fontWeight,
+        style.italic);
     if (single.glyphIndex != 0) {
         outTokens.push_back(ShapedChar{kEllipsisCodepoint, single});
         return;
@@ -223,7 +326,8 @@ void buildEllipsisTokens(
         primarySlot,
         '.',
         style.fontSize,
-        style.fontWeight);
+        style.fontWeight,
+        style.italic);
     for (int i = 0; i < kFallbackEllipsisDots; i++) {
         outTokens.push_back(ShapedChar{'.', dot});
     }
@@ -246,7 +350,7 @@ void wrapParagraphGreedy(
     size_t idx = 0;
     size_t lineStart = outChars.size();
     size_t lineCount = 0;
-    float currentWidth = 0.0f;
+    float currentWidth = initialLineCount == 0 ? style.textIndent : 0.0f;
 
     while (idx < paragraphCount) {
         if (lineCount == 0) {
@@ -276,10 +380,12 @@ void wrapParagraphGreedy(
             style.fontSize,
             style.letterSpacing,
             paragraph + spanStart,
-            spanCount);
+            spanCount,
+            style.wordSpacing,
+            style.kerning);
         const float joinWidth = lineCount == 0
             ? 0.0f
-            : (pairKerning(atlas, outChars.back(), paragraph[spanStart], style.fontSize) +
+            : (pairKerning(atlas, outChars.back(), paragraph[spanStart], style.fontSize, style.kerning) +
                 style.letterSpacing);
         const float candidateWidth = currentWidth + joinWidth + spanWidth;
 
@@ -301,18 +407,24 @@ void wrapParagraphGreedy(
         }
 
         for (size_t c = spanStart; c < spanEnd; c++) {
-            const float charJoin = lineCount == 0
+            const float charAdvance = paragraph[c].isMark
                 ? 0.0f
-                : (pairKerning(atlas, outChars.back(), paragraph[c], style.fontSize) +
+                : (paragraph[c].glyph.advanceX + paragraph[c].advanceDeltaX);
+            const float charJoin = (lineCount == 0 || paragraph[c].isMark)
+                ? 0.0f
+                : (pairKerning(atlas, outChars.back(), paragraph[c], style.fontSize, style.kerning) +
                     style.letterSpacing);
-            const float nextWidth = currentWidth + charJoin + paragraph[c].glyph.advanceX;
+            const float extraWord = (!paragraph[c].isMark && isWhitespace(paragraph[c].codepoint))
+                ? style.wordSpacing
+                : 0.0f;
+            const float nextWidth = currentWidth + charJoin + charAdvance + extraWord;
 
-            if (lineCount > 0 && nextWidth > targetWidth) {
+            if (lineCount > 0 && !paragraph[c].isMark && nextWidth > targetWidth) {
                 outLines.push_back(SpanRange{lineStart, lineCount});
                 lineStart = outChars.size();
                 outChars.push_back(paragraph[c]);
                 lineCount = 1;
-                currentWidth = paragraph[c].glyph.advanceX;
+                currentWidth = charAdvance + extraWord;
             } else {
                 outChars.push_back(paragraph[c]);
                 lineCount += 1;
@@ -341,6 +453,7 @@ void wrapParagraph(
         return;
     }
 
+    const float safeMaxWidth = maxWidth + 0.05f;
     const size_t greedyCharStart = scratch.lineChars.size();
     const size_t greedyLineStart = scratch.lines.size();
     wrapParagraphGreedy(
@@ -348,7 +461,7 @@ void wrapParagraph(
         style,
         paragraph,
         paragraphCount,
-        maxWidth,
+        safeMaxWidth,
         scratch.lineChars,
         scratch.lines);
     const size_t greedyLineCount = scratch.lines.size() - greedyLineStart;
@@ -358,8 +471,8 @@ void wrapParagraph(
         return;
     }
 
-    float low = maxWidth / static_cast<float>(greedyLineCount);
-    float high = maxWidth;
+    float low = safeMaxWidth / static_cast<float>(greedyLineCount);
+    float high = safeMaxWidth;
 
     for (int step = 0; step < kBalanceSearchSteps; step++) {
         const float mid = (low + high) * 0.5f;
@@ -426,7 +539,9 @@ void truncateLineWithEllipsis(
         style.fontSize,
         style.letterSpacing,
         ellipsisTokens.data(),
-        ellipsisTokens.size());
+        ellipsisTokens.size(),
+        0.0f,
+        style.kerning);
 
     if (maxWidth <= ellipsisWidth || ellipsisTokens.empty()) {
         const size_t newOffset = allLineChars.size();
@@ -441,7 +556,9 @@ void truncateLineWithEllipsis(
         style.fontSize,
         style.letterSpacing,
         working.data(),
-        working.size());
+        working.size(),
+        0.0f,
+        style.kerning);
 
     bool appended = false;
     while (!working.empty()) {
@@ -450,7 +567,8 @@ void truncateLineWithEllipsis(
                 atlas,
                 working.back(),
                 ellipsisTokens.front(),
-                style.fontSize) + style.letterSpacing;
+                style.fontSize,
+                style.kerning) + style.letterSpacing;
             if (baseWidth + joinWidth + ellipsisWidth <= maxWidth) {
                 working.insert(working.end(), ellipsisTokens.begin(), ellipsisTokens.end());
                 appended = true;
@@ -460,9 +578,11 @@ void truncateLineWithEllipsis(
 
         const ShapedChar removed = working.back();
         working.pop_back();
-        baseWidth -= removed.glyph.advanceX;
+        if (!removed.isMark) {
+            baseWidth -= (removed.glyph.advanceX + removed.advanceDeltaX);
+        }
         if (!working.empty()) {
-            baseWidth -= pairKerning(atlas, working.back(), removed, style.fontSize);
+            baseWidth -= pairKerning(atlas, working.back(), removed, style.fontSize, style.kerning);
             baseWidth -= style.letterSpacing;
         } else {
             baseWidth = 0.0f;
@@ -489,7 +609,7 @@ TextLayoutResult TextLayout::build(
         return result;
     }
 
-    const uint32_t primarySlot = atlas.findFontSlot(style.fontFamily);
+    const uint32_t primarySlot = atlas.findFontSlot(style.fontFamily, style.fontWeight, style.italic);
     const float tabularAdvance = style.tabularNums
         ? computeTabularDigitAdvance(atlas, primarySlot, style)
         : 0.0f;
@@ -509,36 +629,83 @@ TextLayoutResult TextLayout::build(
     scratch.lineChars.clear();
     scratch.lines.clear();
 
-    size_t currentParaOffset = 0;
+    std::vector<uint32_t> paraCodepoints;
+    std::vector<uint32_t> paraClusters;
+    std::vector<ShapedGlyphEntry> shapedEntries;
+    auto flushParagraph = [&]() {
+        const size_t paraOffset = scratch.paragraphChars.size();
+        if (!paraCodepoints.empty()) {
+            uint8_t baseLevel = 0u;
+            TextShaper::shapeParagraph(
+                atlas,
+                primarySlot,
+                effectiveStyle,
+                paraCodepoints,
+                paraClusters,
+                shapedEntries,
+                baseLevel);
+            for (const ShapedGlyphEntry& entry : shapedEntries) {
+                AtlasGlyph glyph = entry.glyphPreShaped
+                    ? atlas.queryGlyphByIndex(
+                        entry.fontSlot,
+                        entry.glyphIndex,
+                        effectiveStyle.fontSize,
+                        effectiveStyle.fontWeight,
+                        effectiveStyle.italic)
+                    : atlas.queryGlyphForSlot(
+                        primarySlot,
+                        entry.codepoint,
+                        effectiveStyle.fontSize,
+                        effectiveStyle.fontWeight,
+                        effectiveStyle.italic);
+                if (effectiveStyle.tabularNums && isDigitCodepoint(entry.codepoint) && tabularAdvance > 0.0f) {
+                    glyph.advanceX = tabularAdvance;
+                }
+                if (entry.isMark) {
+                    glyph.advanceX = 0.0f;
+                }
+                ShapedChar sc;
+                sc.codepoint = entry.codepoint;
+                sc.glyph = glyph;
+                sc.offsetX = entry.offsetX;
+                sc.offsetY = entry.offsetY;
+                sc.advanceDeltaX = entry.advanceDeltaX;
+                sc.clusterByte = entry.clusterByte;
+                sc.bidiLevel = entry.bidiLevel;
+                sc.isMark = entry.isMark;
+                sc.glyphPreShaped = entry.glyphPreShaped;
+                scratch.paragraphChars.push_back(sc);
+            }
+        }
+        scratch.paragraphs.push_back(
+            SpanRange{paraOffset, scratch.paragraphChars.size() - paraOffset});
+        paraCodepoints.clear();
+        paraClusters.clear();
+    };
+
     size_t cursor = 0;
     bool atWordStart = true;
     while (cursor < utf8Text.size()) {
+        const uint32_t clusterByte = static_cast<uint32_t>(cursor);
         uint32_t cp = Utf8::decodeNext(utf8Text, cursor);
         if (cp == '\r') {
             continue;
         }
         if (cp == '\n') {
-            scratch.paragraphs.push_back(
-                SpanRange{currentParaOffset, scratch.paragraphChars.size() - currentParaOffset});
-            currentParaOffset = scratch.paragraphChars.size();
+            flushParagraph();
             atWordStart = true;
             continue;
         }
         if (cp == '\t') {
-            const AtlasGlyph& space = atlas.queryGlyphForSlot(
-                primarySlot,
-                ' ',
-                effectiveStyle.fontSize,
-                effectiveStyle.fontWeight);
             for (int s = 0; s < kTabSpaces; s++) {
-                scratch.paragraphChars.push_back(ShapedChar{' ', space});
+                paraCodepoints.push_back(' ');
+                paraClusters.push_back(clusterByte);
             }
             atWordStart = true;
             continue;
         }
         if (!preserveWhitespace && cp == ' ') {
-            if (scratch.paragraphChars.size() > currentParaOffset &&
-                scratch.paragraphChars.back().codepoint == ' ') {
+            if (!paraCodepoints.empty() && paraCodepoints.back() == ' ') {
                 atWordStart = true;
                 continue;
             }
@@ -548,18 +715,10 @@ TextLayoutResult TextLayout::build(
         cp = applyTextTransform(cp, effectiveStyle.transform, atWordStart);
         atWordStart = spaceNow;
 
-        AtlasGlyph glyph = atlas.queryGlyphForSlot(
-            primarySlot,
-            cp,
-            effectiveStyle.fontSize,
-            effectiveStyle.fontWeight);
-        if (effectiveStyle.tabularNums && isDigitCodepoint(cp) && tabularAdvance > 0.0f) {
-            glyph.advanceX = tabularAdvance;
-        }
-        scratch.paragraphChars.push_back(ShapedChar{cp, glyph});
+        paraCodepoints.push_back(cp);
+        paraClusters.push_back(clusterByte);
     }
-    scratch.paragraphs.push_back(
-        SpanRange{currentParaOffset, scratch.paragraphChars.size() - currentParaOffset});
+    flushParagraph();
 
     for (const SpanRange& para : scratch.paragraphs) {
         const ShapedChar* ptr = para.count > 0
@@ -612,7 +771,9 @@ TextLayoutResult TextLayout::build(
                 effectiveStyle.fontSize,
                 effectiveStyle.letterSpacing,
                 linePtr,
-                line.count);
+                line.count,
+                0.0f,
+                effectiveStyle.kerning);
             if (width > maxWidth) {
                 truncateLineWithEllipsis(
                     atlas,
@@ -627,10 +788,13 @@ TextLayoutResult TextLayout::build(
     }
 
     const FontMetrics fontMetrics = atlas.metrics(effectiveStyle.fontFamily, effectiveStyle.fontSize);
+    const float rawGlyphHeight = std::max(1.0f, fontMetrics.ascent - fontMetrics.descent);
     const float lineAdvance = std::max(
         effectiveStyle.fontSize * std::max(kMinLineHeightMultiplier, effectiveStyle.lineHeightMultiplier),
-        fontMetrics.ascent - fontMetrics.descent);
-    const float leadingOffset = (lineAdvance - (fontMetrics.ascent - fontMetrics.descent)) * 0.5f;
+        rawGlyphHeight);
+    const float leadingOffset = effectiveStyle.textBoxTrim
+        ? 0.0f
+        : (lineAdvance - rawGlyphHeight) * 0.5f;
 
     scratch.lineWidths.assign(scratch.lines.size(), 0.0f);
     float maxLineWidth = 0.0f;
@@ -638,15 +802,26 @@ TextLayoutResult TextLayout::build(
     for (size_t i = 0; i < scratch.lines.size(); i++) {
         const SpanRange& line = scratch.lines[i];
         totalGlyphEstimate += line.count;
+        if (line.count > 1) {
+            reorderLineCharsVisual(
+                atlas,
+                primarySlot,
+                effectiveStyle,
+                scratch.lineChars.data() + line.offset,
+                line.count);
+        }
         const ShapedChar* linePtr = line.count > 0
             ? scratch.lineChars.data() + line.offset
             : nullptr;
-        scratch.lineWidths[i] = measureSequenceWidth(
+        const float indent = (i == 0) ? effectiveStyle.textIndent : 0.0f;
+        scratch.lineWidths[i] = indent + measureSequenceWidth(
             atlas,
             effectiveStyle.fontSize,
             effectiveStyle.letterSpacing,
             linePtr,
-            line.count);
+            line.count,
+            effectiveStyle.wordSpacing,
+            effectiveStyle.kerning);
         maxLineWidth = std::max(maxLineWidth, scratch.lineWidths[i]);
     }
 
@@ -656,62 +831,400 @@ TextLayoutResult TextLayout::build(
 
     for (size_t lineIdx = 0; lineIdx < scratch.lines.size(); lineIdx++) {
         const SpanRange& line = scratch.lines[lineIdx];
-        float startX = 0.0f;
+        const float indent = (lineIdx == 0) ? effectiveStyle.textIndent : 0.0f;
+        float startX = indent;
         if (effectiveStyle.align == TextAlign::Center) {
-            startX = (alignmentWidth - scratch.lineWidths[lineIdx]) * 0.5f;
+            startX = (alignmentWidth - scratch.lineWidths[lineIdx]) * 0.5f + indent;
         } else if (effectiveStyle.align == TextAlign::Right) {
-            startX = alignmentWidth - scratch.lineWidths[lineIdx];
+            startX = alignmentWidth - scratch.lineWidths[lineIdx] + indent;
         }
 
         const float baselineY = std::round(
             static_cast<float>(lineIdx) * lineAdvance + leadingOffset + fontMetrics.ascent);
         result.lines.push_back(
-            TextLineSpan{startX, baselineY, scratch.lineWidths[lineIdx], fontMetrics.ascent});
+            TextLineSpan{
+                startX,
+                baselineY,
+                std::max(0.0f, scratch.lineWidths[lineIdx] - indent),
+                fontMetrics.ascent});
         float penX = startX;
 
         const ShapedChar* linePtr = line.count > 0
             ? scratch.lineChars.data() + line.offset
             : nullptr;
+        std::vector<ColorLayerGlyph> colorLayers;
+        int trackedAtlasW = atlas.atlasWidth();
+        int trackedAtlasH = atlas.atlasHeight();
+        auto syncRescaledUvsIfGrown = [&]() {
+            const int curW = atlas.atlasWidth();
+            const int curH = atlas.atlasHeight();
+            if (curW != trackedAtlasW || curH != trackedAtlasH) {
+                if (curW > 0 && curH > 0) {
+                    const float sx = static_cast<float>(trackedAtlasW) / static_cast<float>(curW);
+                    const float sy = static_cast<float>(trackedAtlasH) / static_cast<float>(curH);
+                    for (PositionedGlyph& pg : result.glyphs) {
+                        pg.uvMin.x *= sx;
+                        pg.uvMin.y *= sy;
+                        pg.uvMax.x *= sx;
+                        pg.uvMax.y *= sy;
+                    }
+                }
+                trackedAtlasW = curW;
+                trackedAtlasH = curH;
+            }
+        };
+        float lastBaseOriginX = penX;
+        size_t prevBaseIdx = 0;
+        bool hasPrevBase = false;
         for (size_t i = 0; i < line.count; i++) {
             const ShapedChar& ch = linePtr[i];
-            if (i > 0) {
-                penX += pairKerning(atlas, linePtr[i - 1], ch, effectiveStyle.fontSize);
+            if (!ch.isMark && hasPrevBase) {
+                penX += pairKerning(
+                    atlas,
+                    linePtr[prevBaseIdx],
+                    ch,
+                    effectiveStyle.fontSize,
+                    effectiveStyle.kerning);
                 penX += effectiveStyle.letterSpacing;
             }
 
-            const AtlasGlyph& latestGlyph = atlas.queryGlyphForSlot(
-                primarySlot,
-                ch.codepoint,
+            const AtlasGlyph& queriedGlyph = ch.glyphPreShaped
+                ? atlas.queryGlyphByIndex(
+                    ch.glyph.fontSlot,
+                    ch.glyph.glyphIndex,
+                    effectiveStyle.fontSize,
+                    effectiveStyle.fontWeight,
+                    effectiveStyle.italic)
+                : atlas.queryGlyphForSlot(
+                    primarySlot,
+                    ch.codepoint,
+                    effectiveStyle.fontSize,
+                    effectiveStyle.fontWeight,
+                    effectiveStyle.italic);
+            syncRescaledUvsIfGrown();
+
+            const bool hasColorLayers = atlas.queryColorLayers(
+                queriedGlyph.fontSlot,
+                queriedGlyph.glyphIndex,
                 effectiveStyle.fontSize,
-                effectiveStyle.fontWeight);
-            const float cellAdvance = (effectiveStyle.tabularNums &&
+                effectiveStyle.fontWeight,
+                effectiveStyle.italic,
+                colorLayers);
+            syncRescaledUvsIfGrown();
+
+            const AtlasGlyph& latestGlyph = ch.glyphPreShaped
+                ? atlas.queryGlyphByIndex(
+                    ch.glyph.fontSlot,
+                    ch.glyph.glyphIndex,
+                    effectiveStyle.fontSize,
+                    effectiveStyle.fontWeight,
+                    effectiveStyle.italic)
+                : atlas.queryGlyphForSlot(
+                    primarySlot,
+                    ch.codepoint,
+                    effectiveStyle.fontSize,
+                    effectiveStyle.fontWeight,
+                    effectiveStyle.italic);
+            const float rawAdvance = ch.isMark ? 0.0f : (latestGlyph.advanceX + ch.advanceDeltaX);
+            const float cellAdvance = (!ch.isMark && effectiveStyle.tabularNums &&
                 isDigitCodepoint(ch.codepoint) && tabularAdvance > 0.0f)
                 ? tabularAdvance
-                : latestGlyph.advanceX;
-            const float glyphCenterOffset = (cellAdvance - latestGlyph.advanceX) * 0.5f;
+                : rawAdvance;
+            const float glyphCenterOffset = ch.isMark ? 0.0f : (cellAdvance - rawAdvance) * 0.5f;
+            const float originX = (ch.isMark && (ch.offsetX != 0.0f || ch.offsetY != 0.0f))
+                ? (lastBaseOriginX + ch.offsetX)
+                : (penX + glyphCenterOffset + ch.offsetX);
 
-            PositionedGlyph placed;
-            placed.codepoint = ch.codepoint;
-            placed.uvMin = latestGlyph.uvMin;
-            placed.uvMax = latestGlyph.uvMax;
-            placed.lineIndex = static_cast<int>(lineIdx);
-            placed.hasGeometry = latestGlyph.hasGeometry;
-            placed.quad = Rect(
-                std::round(penX + glyphCenterOffset + latestGlyph.bearing.x),
-                baselineY + latestGlyph.bearing.y,
-                latestGlyph.size.x,
-                latestGlyph.size.y);
-            result.glyphs.push_back(placed);
+            if (hasColorLayers) {
+                for (const ColorLayerGlyph& layer : colorLayers) {
+                    PositionedGlyph placed;
+                    placed.codepoint = ch.codepoint;
+                    placed.uvMin = layer.glyph.uvMin;
+                    placed.uvMax = layer.glyph.uvMax;
+                    placed.lineIndex = static_cast<int>(lineIdx);
+                    placed.hasGeometry = layer.glyph.hasGeometry;
+                    placed.hasOverrideColor = true;
+                    placed.overrideRgba8 = layer.rgba8;
+                    placed.quad = Rect(
+                        originX + layer.glyph.bearing.x,
+                        baselineY + layer.glyph.bearing.y + ch.offsetY,
+                        layer.glyph.size.x,
+                        layer.glyph.size.y);
+                    result.glyphs.push_back(placed);
+                }
+            } else {
+                PositionedGlyph placed;
+                placed.codepoint = ch.codepoint;
+                placed.uvMin = latestGlyph.uvMin;
+                placed.uvMax = latestGlyph.uvMax;
+                placed.lineIndex = static_cast<int>(lineIdx);
+                placed.hasGeometry = latestGlyph.hasGeometry;
+                placed.quad = Rect(
+                    originX + latestGlyph.bearing.x,
+                    baselineY + latestGlyph.bearing.y + ch.offsetY,
+                    latestGlyph.size.x,
+                    latestGlyph.size.y);
+                result.glyphs.push_back(placed);
+            }
 
-            penX += cellAdvance;
+            if (!ch.isMark) {
+                lastBaseOriginX = originX;
+                prevBaseIdx = i;
+                hasPrevBase = true;
+                penX += cellAdvance;
+                if (isWhitespace(ch.codepoint)) {
+                    penX += effectiveStyle.wordSpacing;
+                }
+            }
         }
     }
 
     result.lineCount = static_cast<int>(scratch.lines.size());
-    result.measuredSize = Vec2(
-        maxLineWidth,
-        static_cast<float>(scratch.lines.size()) * lineAdvance);
+    const float measuredHeight = scratch.lines.empty()
+        ? 0.0f
+        : (effectiveStyle.textBoxTrim
+            ? (static_cast<float>(scratch.lines.size() - 1) * lineAdvance + rawGlyphHeight)
+            : (static_cast<float>(scratch.lines.size()) * lineAdvance));
+    result.measuredSize = Vec2(maxLineWidth, measuredHeight);
     return result;
+}
+
+RichTextLayoutResult TextLayout::buildRich(
+    FontAtlas& atlas,
+    std::span<const RichTextSpan> spans,
+    float maxWidth) {
+    RichTextLayoutResult out;
+    if (spans.empty()) {
+        return out;
+    }
+
+    struct RichChar {
+        uint32_t codepoint = 0;
+        AtlasGlyph glyph;
+        size_t spanIndex = 0;
+        float ascent = 0.0f;
+        float lineHeight = 0.0f;
+        float letterSpacing = 0.0f;
+        float fontSize = 16.0f;
+        bool newline = false;
+    };
+
+    std::vector<RichChar> chars;
+    for (size_t si = 0; si < spans.size(); si++) {
+        const RichTextSpan& sp = spans[si];
+        if (sp.text.empty() || sp.style.fontSize <= 0.0f) {
+            continue;
+        }
+        const uint32_t slot = atlas.findFontSlot(
+            sp.style.fontFamily,
+            sp.style.fontWeight,
+            sp.style.italic);
+        const FontMetrics fm = atlas.metrics(
+            sp.style.fontFamily,
+            sp.style.fontSize,
+            sp.style.fontWeight,
+            sp.style.italic);
+        const float ascent = fm.ascent > 0.0f ? fm.ascent : sp.style.fontSize * 0.8f;
+        const float rawLh = fm.lineHeight > 0.0f ? fm.lineHeight : sp.style.fontSize * 1.2f;
+        const float lh = rawLh * std::max(kMinLineHeightMultiplier, sp.style.lineHeightMultiplier);
+
+        size_t cursor = 0;
+        bool atWordStart = true;
+        while (cursor < sp.text.size()) {
+            uint32_t cp = Utf8::decodeNext(sp.text, cursor);
+            if (cp == '\r') {
+                continue;
+            }
+            if (cp == '\n') {
+                RichChar nl;
+                nl.codepoint = '\n';
+                nl.spanIndex = si;
+                nl.ascent = ascent;
+                nl.lineHeight = lh;
+                nl.newline = true;
+                chars.push_back(nl);
+                atWordStart = true;
+                continue;
+            }
+            if (cp == '\t') {
+                cp = ' ';
+            }
+            const bool spaceNow = isWhitespace(cp);
+            cp = applyTextTransform(cp, sp.style.transform, atWordStart);
+            atWordStart = spaceNow;
+
+            const AtlasGlyph glyph = atlas.queryGlyphForSlot(
+                slot,
+                cp,
+                sp.style.fontSize,
+                sp.style.fontWeight,
+                sp.style.italic);
+            chars.push_back(RichChar{
+                cp,
+                glyph,
+                si,
+                ascent,
+                lh,
+                sp.style.letterSpacing,
+                sp.style.fontSize,
+                false
+            });
+        }
+    }
+
+    if (chars.empty()) {
+        return out;
+    }
+
+    struct LineSlice {
+        size_t start = 0;
+        size_t end = 0;
+    };
+    std::vector<LineSlice> lines;
+
+    size_t lineStart = 0;
+    float lineWidth = 0.0f;
+    size_t lastBreakPos = 0;
+    bool hasBreak = false;
+
+    for (size_t i = 0; i < chars.size(); i++) {
+        const RichChar& ch = chars[i];
+        if (ch.newline) {
+            lines.push_back(LineSlice{lineStart, i});
+            lineStart = i + 1;
+            lineWidth = 0.0f;
+            hasBreak = false;
+            continue;
+        }
+        const float adv = ch.glyph.advanceX + ch.letterSpacing;
+        if (maxWidth > 0.0f &&
+            i > lineStart &&
+            !isWhitespace(ch.codepoint) &&
+            lineWidth + adv > maxWidth) {
+            if (hasBreak && lastBreakPos > lineStart) {
+                lines.push_back(LineSlice{lineStart, lastBreakPos});
+                lineStart = lastBreakPos + 1;
+                while (lineStart <= i && isWhitespace(chars[lineStart].codepoint)) {
+                    lineStart += 1;
+                }
+                lineWidth = 0.0f;
+                for (size_t r = lineStart; r <= i; r++) {
+                    lineWidth += chars[r].glyph.advanceX + chars[r].letterSpacing;
+                }
+                hasBreak = false;
+            } else {
+                lines.push_back(LineSlice{lineStart, i});
+                lineStart = i;
+                lineWidth = adv;
+                hasBreak = false;
+            }
+        } else {
+            lineWidth += adv;
+        }
+        if (isWhitespace(ch.codepoint)) {
+            lastBreakPos = i;
+            hasBreak = true;
+        }
+    }
+    if (lineStart < chars.size() || lines.empty()) {
+        lines.push_back(LineSlice{lineStart, chars.size()});
+    }
+
+    out.runs.resize(spans.size());
+    for (size_t s = 0; s < spans.size(); s++) {
+        out.runs[s].style = spans[s].style;
+        out.runs[s].spanId = spans[s].spanId;
+    }
+
+    float yCursor = 0.0f;
+    float maxLineW = 0.0f;
+    for (size_t lineIdx = 0; lineIdx < lines.size(); lineIdx++) {
+        const LineSlice& ls = lines[lineIdx];
+        float lineAscent = 12.0f;
+        float lineHeight = 18.0f;
+        for (size_t i = ls.start; i < ls.end; i++) {
+            lineAscent = std::max(lineAscent, chars[i].ascent);
+            lineHeight = std::max(lineHeight, chars[i].lineHeight);
+        }
+
+        const float baselineY = yCursor + lineAscent;
+        float xCursor = 0.0f;
+        size_t segSpan = ls.start < ls.end ? chars[ls.start].spanIndex : 0u;
+        float segStartX = 0.0f;
+        float segAscent = ls.start < ls.end ? chars[ls.start].ascent : lineAscent;
+
+        auto appendSegment = [&](size_t targetSpan, float startX, float width, float ascentVal) {
+            if (width <= 0.0f) {
+                return;
+            }
+            RichTextRun& run = out.runs[targetSpan];
+            run.layout.lines.push_back(TextLineSpan{startX, baselineY, width, ascentVal});
+            const Rect segRect(startX, yCursor, width, lineHeight);
+            if (run.bounds.isEmpty()) {
+                run.bounds = segRect;
+            } else {
+                const float minX = std::min(run.bounds.x, segRect.x);
+                const float minY = std::min(run.bounds.y, segRect.y);
+                const float maxX = std::max(run.bounds.right(), segRect.right());
+                const float maxY = std::max(run.bounds.bottom(), segRect.bottom());
+                run.bounds = Rect(minX, minY, maxX - minX, maxY - minY);
+            }
+        };
+
+        for (size_t i = ls.start; i < ls.end; i++) {
+            const RichChar& ch = chars[i];
+            if (ch.spanIndex != segSpan) {
+                appendSegment(segSpan, segStartX, xCursor - segStartX, segAscent);
+                segSpan = ch.spanIndex;
+                segStartX = xCursor;
+                segAscent = ch.ascent;
+            }
+            if (i > ls.start &&
+                chars[i - 1].spanIndex == ch.spanIndex &&
+                chars[i - 1].glyph.fontSlot == ch.glyph.fontSlot) {
+                xCursor += atlas.kerningForSlot(
+                    ch.glyph.fontSlot,
+                    chars[i - 1].glyph.glyphIndex,
+                    ch.glyph.glyphIndex,
+                    ch.fontSize);
+            }
+            if (ch.glyph.hasGeometry) {
+                const TextStyle& spanStyle = spans[ch.spanIndex].style;
+                const AtlasGlyph& freshGlyph = atlas.queryGlyphByIndex(
+                    ch.glyph.fontSlot,
+                    ch.glyph.glyphIndex,
+                    ch.fontSize,
+                    spanStyle.fontWeight,
+                    spanStyle.italic);
+                PositionedGlyph pg;
+                pg.codepoint = ch.codepoint;
+                pg.quad = Rect(
+                    xCursor + freshGlyph.bearing.x,
+                    baselineY + freshGlyph.bearing.y,
+                    freshGlyph.size.x,
+                    freshGlyph.size.y);
+                pg.uvMin = freshGlyph.uvMin;
+                pg.uvMax = freshGlyph.uvMax;
+                pg.lineIndex = static_cast<int>(lineIdx);
+                pg.hasGeometry = true;
+                out.runs[ch.spanIndex].layout.glyphs.push_back(pg);
+            }
+            xCursor += ch.glyph.advanceX + ch.letterSpacing;
+        }
+
+        if (ls.start < ls.end) {
+            appendSegment(segSpan, segStartX, xCursor - segStartX, segAscent);
+        }
+        maxLineW = std::max(maxLineW, xCursor);
+        yCursor += lineHeight;
+    }
+
+    out.measuredSize = Vec2(maxLineW, yCursor);
+    for (RichTextRun& run : out.runs) {
+        run.layout.measuredSize = out.measuredSize;
+        run.layout.lineCount = static_cast<int>(lines.size());
+    }
+    return out;
 }
 
 const TextLayoutResult& TextLayoutCache::resolve(
@@ -722,7 +1235,8 @@ const TextLayoutResult& TextLayoutCache::resolve(
     uint64_t currentFrame,
     int& outOldAtlasW,
     int& outOldAtlasH) {
-    const uint64_t key = hashTextLayoutKey(utf8Text, style, maxWidth);
+    const float activeScale = atlas.rasterScale();
+    const uint64_t key = hashTextLayoutKey(utf8Text, style, maxWidth, activeScale);
     const int oldW = atlas.atlasWidth();
     const int oldH = atlas.atlasHeight();
     outOldAtlasW = oldW;
@@ -732,6 +1246,7 @@ const TextLayoutResult& TextLayoutCache::resolve(
         if (hit->atlasWidth == oldW &&
             hit->atlasHeight == oldH &&
             hit->maxWidth == maxWidth &&
+            hit->rasterScale == activeScale &&
             hit->text == utf8Text &&
             textLayoutMatches(hit->style, style)) {
             return hit->result;
@@ -746,6 +1261,7 @@ const TextLayoutResult& TextLayoutCache::resolve(
     entry.text.assign(utf8Text);
     entry.style = style;
     entry.maxWidth = maxWidth;
+    entry.rasterScale = activeScale;
     entry.atlasWidth = newW;
     entry.atlasHeight = newH;
     entry.result = std::move(built);
@@ -759,5 +1275,9 @@ const TextLayoutResult& TextLayoutCache::resolve(
 
 void TextLayoutCache::sweep(uint64_t currentFrame, uint64_t ttlFrames) {
     _cache.sweep(currentFrame, ttlFrames);
+}
+
+void TextLayoutCache::clear() {
+    _cache.clear();
 }
 }

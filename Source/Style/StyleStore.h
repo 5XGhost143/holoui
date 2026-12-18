@@ -47,6 +47,9 @@ public:
         const LengthEvalContext& context,
         float fallbackPixels = 0.0f) const;
 
+    std::string exportThemeJson() const;
+    bool importThemeJson(std::string_view json);
+
 private:
     const ThemePalette& activeDefaults() const;
 

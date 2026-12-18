@@ -24,18 +24,37 @@ public:
         return static_cast<T*>(allocateBytes(sizeof(T) * count, alignof(T)));
     }
 
+    template <typename T>
+    void registerDestructor(T* object) {
+        if (object == nullptr) {
+            return;
+        }
+        _destructors.push_back(DestructorEntry{
+            [](void* ptr) { static_cast<T*>(ptr)->~T(); },
+            object
+        });
+    }
+
     size_t bytesUsed() const;
     size_t bytesReserved() const;
 
 private:
+    struct DestructorEntry {
+        void (*destroy)(void*) = nullptr;
+        void* pointer = nullptr;
+    };
+
     struct Block {
         uint8_t* data = nullptr;
         size_t capacity = 0;
         size_t used = 0;
     };
 
+    void runDestructors();
+
     size_t _defaultBlockBytes = 262144;
     std::vector<Block> _blocks;
+    std::vector<DestructorEntry> _destructors;
     size_t _activeBlock = 0;
 };
 }

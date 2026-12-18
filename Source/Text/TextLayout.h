@@ -19,6 +19,8 @@ struct PositionedGlyph {
     Vec2 uvMax;
     int lineIndex = 0;
     bool hasGeometry = false;
+    bool hasOverrideColor = false;
+    uint32_t overrideRgba8 = 0xFFFFFFFFu;
 };
 
 struct TextLineSpan {
@@ -36,12 +38,34 @@ struct TextLayoutResult {
     bool wasTruncated = false;
 };
 
+struct RichTextSpan {
+    std::string text;
+    TextStyle style;
+    uint64_t spanId = 0;
+};
+
+struct RichTextRun {
+    TextStyle style;
+    TextLayoutResult layout;
+    uint64_t spanId = 0;
+    Rect bounds;
+};
+
+struct RichTextLayoutResult {
+    std::vector<RichTextRun> runs;
+    Vec2 measuredSize;
+};
+
 class TextLayout {
 public:
     static TextLayoutResult build(
         FontAtlas& atlas,
         std::string_view utf8Text,
         const TextStyle& style,
+        float maxWidth = 0.0f);
+    static RichTextLayoutResult buildRich(
+        FontAtlas& atlas,
+        std::span<const RichTextSpan> spans,
         float maxWidth = 0.0f);
 };
 
@@ -57,12 +81,14 @@ public:
         int& outOldAtlasH);
 
     void sweep(uint64_t currentFrame, uint64_t ttlFrames);
+    void clear();
 
 private:
     struct CachedEntry {
         std::string text;
         TextStyle style;
         float maxWidth = 0.0f;
+        float rasterScale = 1.0f;
         int atlasWidth = 0;
         int atlasHeight = 0;
         TextLayoutResult result;

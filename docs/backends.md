@@ -1,177 +1,148 @@
-# Graphics Backends Integration & API Reference
+# Graphics Backends & Custom Renderer Integration
 
-HoloUI separates UI computation (`Source/`, zero graphics APIs) from optional GPU bindings (`Adapters/`). The `HoloUI` CMake target has **zero graphics API dependencies** (`Vulkan` and `D3D11` live outside `Source/` under `Adapters/` as optional standalone adapter targets/examples: `HoloVulkan`, `HoloD3D11`, and the convenience interface `HoloBackends`). When adding HoloUI via `add_subdirectory(...)`, `HOLO_BUILD_ADAPTERS` defaults to `OFF`, so your engine only pulls in `HoloUI` and the HLSL shader templates in `Source/Shader/` (`UI.hlsl`, `Effect.hlsl`, also exposed in C++ via `holo::shader::uiHlslSource()` and `holo::shader::effectHlslSource()`).
-
-When optional adapters are enabled, `Source/Shader/UI.hlsl` and `Source/Shader/Effect.hlsl` are compiled/translated at build time by CMake (`dxc -spirv` -> SPIR-V for Vulkan and `fxc` -> Shader Model 5.0 DXBC for Direct3D 11)—so zero external shader files need to be shipped alongside your executable at runtime.
+HoloUI is renderer-agnostic at its core (`holo::HoloUI`). You can either use the official Direct3D 11 / Vulkan adapters or wire HoloUI's `DrawList`, `RenderPlanner`, and embedded HLSL shaders into any graphics API (Direct3D 12, OpenGL, Metal, WebGPU, Vulkan, etc.).
 
 ---
 
-## 0. Pure-Core / Custom Renderer Integration (`HoloUI` Target, Zero Graphics APIs)
+## 1. Choosing Your Integration Path
 
-Link **only `holo::HoloUI`** when plugging HoloUI directly into your own engine renderer (e.g., Vulkan, DX12, Metal, WebGPU) with zero graphics SDK or shader compiler build dependencies.
+| Approach | Target | Best For |
+| --- | --- | --- |
+| **Direct3D 11 Adapter** | `holo::HoloD3D11` (`D3D11Backend`) | Windows desktop apps & DX11 games (`examples/ShopDemoD3D11.cpp`) |
+| **Vulkan 1.1+ / 1.3 Adapter** | `holo::HoloVulkan` (`VulkanBackend`) | Vulkan apps/engines on Windows & Linux (`examples/ShopDemoVulkan.cpp`) |
+| **Pure-Core Custom Renderer** | `holo::HoloUI` + `RenderPlanner` | D3D12, OpenGL, Metal, WebGPU, or custom engine render graphs |
 
-- Raw HLSL sources stay in `Source/Shader/UI.hlsl` and `Source/Shader/Effect.hlsl` and are available directly in C++ via `holo::shader::uiHlslSource()` / `holo::shader::effectHlslSource()` (`#include "Shader/ShaderSources.h"`, automatically included by `"Core/Holo.h"`).
+`PlatformCapabilities::hasVulkan()` and `PlatformCapabilities::hasD3D11()` allow portable compile-time checks.
 
-`RenderPlanner::build` resolves the offscreen layer stack, half-resolution Gaussian blurs (`blurRadius > 3.0f`), backdrop blur copies, `R8_UNORM` font atlas data (`pixelsR8()`), and a 64-bit `geometryHash` into a reusable `holo::RenderPlan`:
+---
 
+## 2. Direct3D 11 Adapter (`holo::D3D11Backend`)
+
+Header: `Adapters/D3D11/D3D11Backend.h` (included automatically via `HoloUI.h` when `HOLO_HAS_D3D11` is defined).
+
+### Setup & Frame Rendering
 ```cpp
 holo::Context ui;
-holo::RenderPlan plan;
+holo::D3D11Backend backend(ui, d3dDevice, d3dContext);
 
-while (running) {
-    ui.beginFrame(width, height, mouseX, mouseY, mouseDown, dt);
-    holo::window("Overlay");
-    holo::text("Zero Graphics API dependencies linked.");
-    holo::end();
-    ui.endFrame();
-
-    holo::RenderPlannerOptions opts;
-    opts.flipFramebufferUvY = false;
-    holo::RenderPlanner::build(ui.drawList(), ui.fontAtlas(), ui.viewportSize(), opts, plan);
-
-    if (plan.hasAtlasData && plan.atlasRevision != uploadedAtlasRevision) {
-        uploadR8Texture(plan.atlasWidth, plan.atlasHeight, plan.atlasPixelsR8);
-        uploadedAtlasRevision = plan.atlasRevision;
-    }
-    if (plan.geometryHash != uploadedGeometryHash) {
-        uploadVertexAndIndexBuffers(plan.uiVertices, plan.uiIndices);
-        uploadedGeometryHash = plan.geometryHash;
-    }
-    executeRenderSteps(plan.offscreenTargets, plan.effectVertices, plan.steps);
-}
+// Per frame after binding main swapchain RTV & ui.endFrame():
+backend.render();
 ```
+Constructing `D3D11Backend` automatically wires `Context::setTextureCallbacks` so `holo::image(path)` and `loadImage()` upload straight to D3D11 `ID3D11ShaderResourceView` textures.
 
-Key format details for custom shaders/input layouts:
-- `DrawVertex` packs `primaryColor`, `secondaryColor`, and `borderColor` as 32-bit `R8G8B8A8_UNORM` (`uint32_t`).
-- `FontAtlas::pixelsR8()` stores 1 byte per pixel (`R8_UNORM`); glyph vertices set `borderStyle = 1.0f` (`extraParams.x > 0.5`).
-- `RenderStepKind` drives the renderer loop (`BeginTarget`, `DrawBatch`, `CopyBackdrop`, `EffectQuad` with `EffectQuadMode::BlurPass` / `CompositeLayer` / `CompositeBackdrop`) over `plan.offscreenTargets` (`kMainRenderTarget` = `0`, `kUserBackdropTarget` = `0xFFFFFFFFu`).
-- `Source/Shader/UI.hlsl` & `Effect.hlsl` support `-DHOLO_TARGET_VULKAN` (push constants + Vulkan NDC Y), `-DHOLO_TARGET_OPENGL` (`dxc -spirv` -> `spirv-cross --glsl-emit-ubo-as-plain-uniforms` for OpenGL/GLSL), and the default `cbuffer : register(b0)` / `t0` / `s0` path (Direct3D 11 DXBC, Direct3D 12 DXIL, or Metal/WebGPU cross-compilation). Use `opts.flipFramebufferUvY = true` in `RenderPlannerOptions` for bottom-up framebuffer APIs like OpenGL.
+### Key Methods
+- `bool isValid() const` — true if shaders, states, and default 1x1 white texture initialized cleanly.
+- `void render(ID3D11DeviceContext* overrideContext = nullptr)` — synchronizes font atlas R8 texture, uploads UI vertices/indices cleanly, resolves offscreen filter/backdrop passes via `RenderPlanner`, and draws onto the currently bound RTV (preserving and restoring host pipeline/SRV/sampler state when `setPreserveHostState(true)` is enabled).
+- `bool renderToWindow(void* hwnd, int width, int height, const RenderPlan& plan, bool present = true, ID3D11DeviceContext* overrideCtx = nullptr)` — renders a secondary popup `RenderPlan` to a DXGI swapchain for multi-window popups (`enableNativePopupWindows()`).
+- `void destroyPopupSwapchain(void* hwnd)`
+- `void setPreserveHostState(bool preserve)` — saves/restores IA, VS, PS, SRVs/Samplers (`0..1`), Blend, Rasterizer, DepthStencil, Viewport, Scissor.
+- `void setBackdropTexture(TextureId textureId)` — supplies a background scene texture for `.backdropBlur(...)` over 3D viewports (handles MSAA textures automatically via `ResolveSubresource`).
+- `TextureId createTextureRgba8(int width, int height, const uint8_t* pixels)`
+- `TextureId registerExternalTexture(ID3D11ShaderResourceView* srv)`
+- `void destroyTexture(TextureId textureId)`
 
 ---
 
-## 1. Vulkan 1.1+ / 1.3 Adapter (`HoloVulkan`, `Vulkan/VulkanBackend.h`)
+## 3. Vulkan Adapter (`holo::VulkanBackend`)
 
-Available on **Linux** and **Windows** (`HOLO_HAS_VULKAN`). Links against official `Vulkan::Vulkan`. Uses an internal block sub-allocator (`VulkanBlockAllocator`), triple-buffered (`framesInFlight = 3`) host-coherent buffers, `VK_FORMAT_R8_UNORM` font atlas, and non-blocking staging uploads queued onto `prepareFrame(...)`.
+Header: `Adapters/Vulkan/VulkanBackend.h` (included via `HoloUI.h` when `HOLO_HAS_VULKAN` is defined). Supports both `VkRenderPass` and Vulkan 1.3 Dynamic Rendering (`useDynamicRendering = true`).
 
-### Struct & Class Declaration
-
-```cpp
-namespace holo {
-
-struct VulkanBackendInfo {
-    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
-    VkDevice device = VK_NULL_HANDLE;
-    VkQueue graphicsQueue = VK_NULL_HANDLE;
-    uint32_t queueFamilyIndex = 0;
-    VkRenderPass renderPass = VK_NULL_HANDLE;
-    uint32_t subpass = 0;
-    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-    bool useDynamicRendering = false;
-    VkFormat colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
-    uint32_t framesInFlight = 3;
-};
-
-class VulkanBackend {
-public:
-    VulkanBackend(
-        Context& context,
-        VkPhysicalDevice physicalDevice,
-        VkDevice device,
-        VkQueue graphicsQueue,
-        uint32_t queueFamilyIndex,
-        VkRenderPass renderPass,
-        VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
-    VulkanBackend(Context& context, const VulkanBackendInfo& info);
-    ~VulkanBackend();
-
-    VulkanBackend(const VulkanBackend&) = delete;
-    VulkanBackend& operator=(const VulkanBackend&) = delete;
-
-    bool isValid() const;
-
-    void prepareFrame(VkCommandBuffer transferAndOffscreenCmd);
-    void render(VkCommandBuffer commandBuffer);
-
-    void setBackdropTexture(TextureId textureId);
-
-    TextureId createTextureRgba8(int width, int height, const uint8_t* pixels);
-    TextureId registerExternalTexture(VkImageView imageView, VkSampler sampler = VK_NULL_HANDLE);
-    void destroyTexture(TextureId textureId);
-
-    size_t allocatedMemoryBlockCount() const;
-};
-
-}
-```
-
-### Method Reference
-
-- **Constructors (`VkRenderPass` or Vulkan 1.3 Dynamic Rendering)**:
-  - Traditional `VkRenderPass`: pass `renderPass` and `subpass` (`useDynamicRendering = false`).
-  - **Vulkan 1.3 Dynamic Rendering**: set `info.useDynamicRendering = true` and `info.colorFormat = <swapchain VkFormat>`, leaving `info.renderPass = VK_NULL_HANDLE`.
-  - Ensure `vkDeviceWaitIdle(device)` has completed before destroying `VulkanBackend`.
-- **`prepareFrame(transferAndOffscreenCmd)`**:
-  - Call **outside** an active `vkCmdBeginRenderPass` / `vkCmdBeginRendering` scope to flush queued `createTextureRgba8` / font-atlas transfers and record offscreen layer and blur passes with zero CPU-GPU stalls.
-  - *Automatic Fallback*: If you skip calling `prepareFrame(...)` and only call `render(commandBuffer)`, `VulkanBackend` submits pending work via a transient command buffer using `graphicsQueue` (if provided).
-- **`render(commandBuffer)`**: Call **inside** your active `vkCmdBeginRenderPass` or `vkCmdBeginRendering` scope.
-- **`createTextureRgba8(width, height, pixels)`**: Sub-allocates an owned `VK_FORMAT_R8G8B8A8_UNORM` `VkImage` + staging upload without blocking on `vkQueueWaitIdle`; uploaded on the next `prepareFrame(...)`.
-- **`registerExternalTexture(imageView, sampler)`**: Wraps an application-owned `VkImageView` (`VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`) without taking ownership.
-
-### Dynamic Rendering Integration Example
-
+### Setup & Frame Rendering
 ```cpp
 holo::VulkanBackendInfo info;
-info.physicalDevice = physicalDevice;
+info.physicalDevice = physDevice;
 info.device = device;
-info.useDynamicRendering = true;
-info.colorFormat = VK_FORMAT_B8G8R8A8_UNORM;
+info.graphicsQueue = graphicsQueue;
+info.queueFamilyIndex = queueFamily;
+info.renderPass = mainRenderPass; // Or set info.useDynamicRendering = true
+info.samples = VK_SAMPLE_COUNT_1_BIT;
+info.colorFormat = swapchainFormat;
+info.framesInFlight = 2;
 
 holo::VulkanBackend backend(ui, info);
+```
 
-vkBeginCommandBuffer(cmd, &beginInfo);
-backend.prepareFrame(cmd);
-vkCmdBeginRendering(cmd, &renderingInfo);
-backend.render(cmd);
-vkCmdEndRendering(cmd);
+Each frame follows a two-step command sequence matching Vulkan's render pass rules (transfers & offscreen blur passes happen **outside** the main render pass):
+
+```cpp
+ui.beginFrame(width, height, mouseX, mouseY, mouseDown, dt);
+// ... widgets ...
+ui.endFrame();
+
+vkBeginCommandBuffer(cmd, ...);
+backend.prepareFrame(cmd); // Uploads vertex/index/atlas buffers & renders offscreen filter/blur passes
+
+vkCmdBeginRenderPass(cmd, ...);
+    // Optional: draw your 3D game world here
+    backend.render(cmd); // Draws batched UI quads and composites isolated layers
+vkCmdEndRenderPass(cmd);
 vkEndCommandBuffer(cmd);
 ```
 
+### Key Methods
+- `void prepareFrame(VkCommandBuffer transferAndOffscreenCmd)` — must be called **before** `vkCmdBeginRenderPass` each frame.
+- `void render(VkCommandBuffer commandBuffer)` — binds UI/effect pipelines and executes main-pass draw commands inside your active render pass (or dynamic rendering pass).
+- `void renderPlan(VkCommandBuffer commandBuffer, const RenderPlan& plan)` — executes a custom `RenderPlan` using dedicated plan buffers.
+- `void setBackdropTexture(TextureId textureId)` — provides an external game scene image for `.backdropBlur(...)`.
+- `TextureId createTextureRgba8(int width, int height, const uint8_t* pixels)` / `registerExternalTexture(VkImageView, VkSampler)` / `destroyTexture(TextureId)`
+- `size_t allocatedMemoryBlockCount() const` — inspects `VulkanBlockAllocator` block usage.
+
 ---
 
-## 2. Direct3D 11 Adapter (`HoloD3D11`, `D3D11/D3D11Backend.h`)
+## 4. Pure-Core Custom Renderer Integration (`RenderPlanner`)
 
-Available on **Windows** (`HOLO_HAS_D3D11`). Links against `d3d11.lib` and `dxgi.lib` with `fxc.exe` SM 5.0 DXBC bytecode.
+When building a renderer for **Direct3D 12, OpenGL, Metal, WebGPU**, or a custom render graph, link only `holo::HoloUI` and use `RenderPlanner::build(...)` after `ui.endFrame()`.
 
-### Class Declaration
-
+### Step 1: Build the `RenderPlan`
 ```cpp
-namespace holo {
+holo::RenderPlannerOptions opts;
+opts.framebufferWidth = fbWidth;
+opts.framebufferHeight = fbHeight;
+opts.flipFramebufferUvY = false; // true if framebuffer origin is bottom-left (OpenGL)
+opts.supportsMainTargetCopy = true;
+opts.hasUserBackdrop = false;
 
-class D3D11Backend {
-public:
-    D3D11Backend(
-        Context& context,
-        ID3D11Device* device,
-        ID3D11DeviceContext* deviceContext = nullptr);
-    ~D3D11Backend();
-
-    D3D11Backend(const D3D11Backend&) = delete;
-    D3D11Backend& operator=(const D3D11Backend&) = delete;
-
-    bool isValid() const;
-    void render(ID3D11DeviceContext* overrideContext = nullptr);
-
-    void setPreserveHostState(bool preserve);
-    void setBackdropTexture(TextureId textureId);
-
-    TextureId createTextureRgba8(int width, int height, const uint8_t* pixels);
-    TextureId registerExternalTexture(ID3D11ShaderResourceView* srv);
-    void destroyTexture(TextureId textureId);
-};
-
-}
+holo::RenderPlan plan;
+holo::RenderPlanner::build(
+    ui.drawList(),
+    ui.fontAtlas(),
+    ui.viewportSize(),
+    opts,
+    plan);
 ```
 
-### Method Reference
+### Step 2: Obtain Shaders
+Single-source HLSL templates are embedded in `Source/Shader/ShaderSources.h`:
+- `holo::shader::uiHlslSource()` (`vsMain` / `psMain`)
+- `holo::shader::effectHlslSource()` (`vsMain` / `psMain`)
 
-- **`render(overrideContext)`**: Executes `RenderPlan` steps onto the currently bound RTV/DSV, uploads `R8_UNORM` font atlas changes, skips redundant vertex/index uploads via `geometryHash`, and saves/restores D3D11 pipeline state when `preserveHostState` is `true`.
+Compile them offline with `dxc` (to SPIR-V / DXIL) or `fxc` (to DXBC), or cross-compile via SPIRV-Cross into GLSL/MSL/WGSL using defines `HOLO_TARGET_VULKAN` or `HOLO_TARGET_OPENGL` (default is D3D-style).
+
+### Step 3: Execute `plan.steps`
+1. **Upload Font Atlas**: If `plan.hasAtlasData` (track `plan.atlasRevision`), upload `plan.atlasPixelsR8` (`plan.atlasWidth x plan.atlasHeight` single-channel `R8_UNORM` or `R8_UNORM` swizzled to `(1, 1, 1, r)` — `UI.hlsl` samples `.a` / `.r` cleanly, see `UI.hlsl`!). Keep Texture ID `1` mapped to the font atlas (and ID `0` / `kNoTexture` to a 1x1 white `RGBA(255,255,255,255)` texture).
+2. **Upload UI & Effect Buffers**:
+   - `plan.uiVertices` (`std::span<const holo::DrawVertex>`)
+   - `plan.uiIndices` (`std::span<const uint32_t>`)
+   - `plan.effectVertices` (`std::span<const holo::EffectVertex>`)
+3. **Create Offscreen Targets**: Allocate `RGBA8_UNORM` textures for `plan.offscreenTargets[i]` (`width`, `height`).
+4. **Loop over `plan.steps`**:
+   - `RenderStepKind::BeginTarget`: Bind `step.targetIndex` (`0` = main framebuffer, `>0` = `offscreenTargets[targetIndex - 1]`); clear to transparent black if `step.clearTarget` is true.
+   - `RenderStepKind::DrawBatch`: Set scissor to `step.clipRect` if `step.hasClip`, bind texture for `step.textureId`, and draw `step.indexCount` indices at `step.indexOffset` with premultiplied-alpha / standard alpha blending matching `UI.hlsl` output.
+   - `RenderStepKind::CopyBackdrop`: Copy `step.sourceTargetIndex` texture contents into `step.targetIndex`.
+   - `RenderStepKind::EffectQuad`: Bind `Effect` shader + `step.effectConstants` constant buffer + source/backdrop textures, set blend state from `step.blendMode` (for `CompositeLayer` / `CompositeBackdrop`), and draw 4 vertices (6 indices / triangle strip) from `step.effectVertexOffset`.
+
+### `DrawVertex` Input Attribute Layout (matching `Source/Shader/UI.hlsl`)
+- `POSITION` (loc 0): `vec2 position`
+- `TEXCOORD0` (loc 1): `vec2 uv`
+- `COLOR0` (loc 2): `rgba8 primaryColor` (unorm)
+- `COLOR1` (loc 3): `rgba8 secondaryColor` (unorm)
+- `COLOR2` (loc 4): `rgba8 borderColor` (unorm)
+- `TEXCOORD1` (loc 5): `vec4 rectGeometry` (`localPosition.xy`, `rectHalfSize.xy`)
+- `TEXCOORD2` (loc 6): `vec4 cornerRadii`
+- `TEXCOORD3` (loc 7): `vec4 params` (`borderWidth`, `shadowSoftness`, `mode`, `gradientAngleRadians`)
+- `TEXCOORD4` (loc 8): `vec4 extraParams` (`borderStyle`, `squircleFactor`, `repeatPeriod`, `clipShape`)
+- `COLOR3` (loc 9): `rgba8 midColor` (unorm)
+- `TEXCOORD5` (loc 10): `vec4 gradientStops` (`gradientMidStop`, `gradientStop3`, `gradientStop4`, `gradientStopPad`)
+- `TEXCOORD6` (loc 11): `vec4 borderSides` (`borderTop`, `borderRight`, `borderBottom`, `borderLeft`)
+- `COLOR4` (loc 12): `rgba8 stop3Color` (unorm)
+- `COLOR5` (loc 13): `rgba8 stop4Color` (unorm)

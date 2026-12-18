@@ -13,6 +13,7 @@
 
 namespace holo {
 inline constexpr uint32_t kMainRenderTarget = 0u;
+inline constexpr uint32_t kNoBackdropTarget = 0xFFFFFFFEu;
 inline constexpr uint32_t kUserBackdropTarget = 0xFFFFFFFFu;
 
 struct EffectVertex {
@@ -55,9 +56,11 @@ struct RenderStep {
 
     uint32_t targetIndex = kMainRenderTarget;
     uint32_t sourceTargetIndex = kMainRenderTarget;
+    uint32_t backdropTargetIndex = kNoBackdropTarget;
     bool clearTarget = false;
     int targetWidth = 0;
     int targetHeight = 0;
+    BlendMode blendMode = BlendMode::Normal;
 
     uint32_t indexOffset = 0;
     uint32_t indexCount = 0;
@@ -72,6 +75,7 @@ struct RenderStep {
 struct RenderPlan {
     int viewportWidth = 0;
     int viewportHeight = 0;
+    Vec2 logicalViewport;
 
     bool hasAtlasData = false;
     int atlasWidth = 0;
@@ -91,6 +95,8 @@ struct RenderPlan {
 };
 
 struct RenderPlannerOptions {
+    int framebufferWidth = 0;
+    int framebufferHeight = 0;
     bool flipFramebufferUvY = false;
     bool supportsMainTargetCopy = true;
     bool deferMainTargetEffects = false;

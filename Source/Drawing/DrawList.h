@@ -21,6 +21,8 @@ class DrawList {
 public:
     void clear();
     void setViewportBounds(const Rect& bounds);
+    void setPixelScale(float scale);
+    float pixelScale() const;
 
     void pushClipRect(const Rect& clipRect, bool intersectWithCurrent = true);
     void popClipRect();
@@ -64,7 +66,17 @@ public:
         const Vec2& uvMin,
         const Vec2& uvMax,
         const Color& tint,
-        TextureId textureId);
+        TextureId textureId,
+        const CornerRadii& radii = CornerRadii());
+    void addNineSlice(
+        const Rect& rect,
+        TextureId textureId,
+        float top,
+        float right,
+        float bottom,
+        float left,
+        const Vec2& textureSize = Vec2(),
+        const Color& tint = Color(1.0f, 1.0f, 1.0f, 1.0f));
     void addTextLayout(
         const TextLayoutResult& layout,
         const Vec2& origin,
@@ -120,5 +132,6 @@ private:
     std::vector<TextureId> _textureStack;
     std::vector<Transform2D> _transformStack;
     Rect _viewportBounds;
+    float _pixelScale = 1.0f;
 };
 }

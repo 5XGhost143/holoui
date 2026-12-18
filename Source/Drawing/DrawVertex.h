@@ -33,5 +33,16 @@ struct DrawVertex {
     float squircleFactor = 0.0f;
     float repeatPeriod = 0.0f;
     float clipShape = 0.0f;
+    uint32_t midColor = 0u;
+    float gradientMidStop = -1.0f;
+    float gradientStop3 = -1.0f;
+    float gradientStop4 = -1.0f;
+    float gradientStopPad = 0.0f;
+    float borderTop = 0.0f;
+    float borderRight = 0.0f;
+    float borderBottom = 0.0f;
+    float borderLeft = 0.0f;
+    uint32_t stop3Color = 0u;
+    uint32_t stop4Color = 0u;
 };
 }

@@ -16,6 +16,7 @@ public:
     void setKeyDown(Key key, bool isDown);
     void setModifiers(bool shiftDown, bool ctrlDown, bool altDown);
     void addTextInput(std::string_view utf8Text);
+    void setCompositionText(std::string_view utf8Preedit, int cursorOffset = -1);
 
     Vec2 mousePosition() const;
     Vec2 mouseDelta() const;
@@ -34,12 +35,14 @@ public:
     bool isAltDown() const;
 
     std::string_view textInput() const;
+    std::string_view compositionText() const;
+    int compositionCursorOffset() const;
 
 private:
     static constexpr size_t kMouseButtonCount = 3;
     static constexpr size_t kKeyCount = 64;
     static_assert(static_cast<size_t>(MouseButton::Middle) < kMouseButtonCount);
-    static_assert(static_cast<size_t>(Key::Z) < kKeyCount);
+    static_assert(static_cast<size_t>(Key::F12) < kKeyCount);
 
     Vec2 _mousePosition;
     Vec2 _previousMousePosition;
@@ -71,5 +74,7 @@ private:
 
     std::string _textInput;
     std::string _pendingTextInput;
+    std::string _compositionText;
+    int _compositionCursorOffset = -1;
 };
 }

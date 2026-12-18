@@ -1,6 +1,10 @@
 #include "Drawing/DrawList.h"
 #include "Icons/Icon.h"
+#include "Icons/SvgDocument.h"
 #include "Icons/SvgPath.h"
+#include "Text/FontAtlas.h"
+#include "Text/TextLayout.h"
+#include "Text/TextStyle.h"
 #include "TestRegistry.h"
 
 HOLO_TEST(AddFilledRect_WhenSameClipAndTexture_BatchesIntoSingleCommand) {
@@ -137,4 +141,107 @@ HOLO_TEST(SvgPathIconsAndArcs_WhenDrawnIntoList_GeneratesCleanTriangles) {
     const size_t beforeArcIndices = list.indices().size();
     list.addArcStroke(holo::Vec2(120.0f, 120.0f), 14.0f, 0.0f, 3.14f, 3.0f, holo::rgb(255, 255, 255), 16);
     HOLO_EXPECT(list.indices().size() == beforeArcIndices + 16u * 6u);
+}
+
+HOLO_TEST(ThreeStopBoxGradientAndBlurredTextShadow_WhenEmitted_PreservesMidStopAndSoftTaps) {
+    holo::DrawList list;
+    list.setViewportBounds(holo::Rect(0.0f, 0.0f, 400.0f, 400.0f));
+
+    holo::ShapeStyle gradStyle;
+    gradStyle.background = holo::linearGradient(90.0f, "#ff0000", "#00ff00", "#0000ff", 0.35f);
+    list.addStyledBox(holo::Rect(10.0f, 10.0f, 100.0f, 40.0f), gradStyle);
+    HOLO_EXPECT(list.vertices().size() >= 4u);
+    HOLO_EXPECT_NEAR(list.vertices()[0].gradientMidStop, 0.35f, 0.01f);
+    HOLO_EXPECT(list.vertices()[0].midColor == holo::rgb(0, 255, 0).toRgba8());
+
+    holo::FontAtlas atlas;
+    holo::TextStyle sharpStyle;
+    sharpStyle.color = holo::rgb(255, 255, 255);
+    sharpStyle.textShadow = holo::Shadow(1.0f, 1.0f, 0.0f, holo::rgba(0, 0, 0, 0.5f));
+    const holo::TextLayoutResult layout = holo::TextLayout::build(atlas, "Hi", sharpStyle);
+    list.clear();
+    list.addTextLayout(layout, holo::Vec2(10.0f, 10.0f), sharpStyle);
+    const size_t sharpCount = list.vertices().size();
+
+    holo::TextStyle blurredStyle = sharpStyle;
+    blurredStyle.textShadow.blur = 4.0f;
+    list.clear();
+    list.addTextLayout(layout, holo::Vec2(10.0f, 10.0f), blurredStyle);
+    HOLO_EXPECT(list.vertices().size() > sharpCount);
+}
+
+HOLO_TEST(PerSideBorders_WhenEmitted_PopulatesAllFourEdgeThicknesses) {
+    holo::DrawList list;
+    list.setViewportBounds(holo::Rect(0.0f, 0.0f, 400.0f, 400.0f));
+
+    holo::ShapeStyle boxStyle;
+    boxStyle.hasPerSideBorder = true;
+    boxStyle.borderTop = 2.0f;
+    boxStyle.borderRight = 0.0f;
+    boxStyle.borderBottom = 5.0f;
+    boxStyle.borderLeft = 3.0f;
+    boxStyle.borderColor = holo::rgb(100, 150, 255);
+    list.addStyledBox(holo::Rect(10.0f, 10.0f, 120.0f, 60.0f), boxStyle);
+
+    HOLO_EXPECT(list.vertices().size() >= 4u);
+    HOLO_EXPECT_NEAR(list.vertices()[0].borderTop, 2.0f, 0.01f);
+    HOLO_EXPECT_NEAR(list.vertices()[0].borderRight, 0.0f, 0.01f);
+    HOLO_EXPECT_NEAR(list.vertices()[0].borderBottom, 5.0f, 0.01f);
+    HOLO_EXPECT_NEAR(list.vertices()[0].borderLeft, 3.0f, 0.01f);
+}
+
+HOLO_TEST(MultiStopGradientsNineSliceAndRoundedTexturedRect_WhenEmitted_ProduceExactGeometry) {
+    holo::DrawList list;
+    list.setViewportBounds(holo::Rect(0.0f, 0.0f, 400.0f, 400.0f));
+
+    holo::ShapeStyle gradStyle;
+    gradStyle.background = holo::linearGradient(90.0f, {
+        {holo::rgb(255, 0, 0), 0.0f},
+        {holo::rgb(255, 255, 0), 0.25f},
+        {holo::rgb(0, 255, 0), 0.5f},
+        {holo::rgb(0, 255, 255), 0.75f},
+        {holo::rgb(0, 0, 255), 1.0f}
+    });
+    list.addStyledBox(holo::Rect(0.0f, 0.0f, 100.0f, 50.0f), gradStyle);
+    HOLO_EXPECT(list.vertices().size() == 4u);
+    HOLO_EXPECT_NEAR(list.vertices()[0].gradientMidStop, 0.25f, 0.01f);
+    HOLO_EXPECT_NEAR(list.vertices()[0].gradientStop3, 0.5f, 0.01f);
+    HOLO_EXPECT_NEAR(list.vertices()[0].gradientStop4, 0.75f, 0.01f);
+    HOLO_EXPECT(list.vertices()[0].stop3Color == holo::rgb(0, 255, 0).toRgba8());
+    HOLO_EXPECT(list.vertices()[0].stop4Color == holo::rgb(0, 255, 255).toRgba8());
+
+    list.clear();
+    list.addNineSlice(holo::Rect(0.0f, 0.0f, 120.0f, 80.0f), 42u, 10.0f, 12.0f, 10.0f, 12.0f, holo::Vec2(60, 40));
+    HOLO_EXPECT(list.vertices().size() == 36u);
+
+    list.clear();
+    list.addTexturedRect(
+        holo::Rect(0.0f, 0.0f, 64.0f, 64.0f),
+        holo::Vec2(0.0f, 0.0f),
+        holo::Vec2(1.0f, 1.0f),
+        holo::rgb(255, 255, 255),
+        42u,
+        holo::CornerRadii(12.0f));
+    HOLO_EXPECT_NEAR(list.vertices()[0].cornerRadii.topLeft, 12.0f, 0.01f);
+    HOLO_EXPECT_NEAR(list.vertices()[0].rectHalfSize.x, 32.0f, 0.01f);
+}
+
+HOLO_TEST(SvgDocument_WhenMultiShapeXmlParsed_DrawsAllShapes) {
+    const std::string_view xml =
+        "<svg viewBox=\"0 0 48 48\">"
+        "<rect x=\"2\" y=\"2\" width=\"44\" height=\"44\" fill=\"#223344\"/>"
+        "<g transform=\"translate(4,4)\">"
+        "<circle cx=\"20\" cy=\"20\" r=\"10\" fill=\"#ff5500\" stroke=\"#ffffff\" stroke-width=\"2\"/>"
+        "<path d=\"M10 10 L30 30\" stroke=\"#00ffcc\" stroke-width=\"3\" fill=\"none\"/>"
+        "</g></svg>";
+    const holo::SvgDocumentData doc = holo::SvgDocument::parse(xml);
+    HOLO_EXPECT(doc.isValid());
+    HOLO_EXPECT_NEAR(doc.viewBoxWidth, 48.0f, 0.01f);
+    HOLO_EXPECT(doc.shapes.size() == 3u);
+
+    holo::DrawList list;
+    list.setViewportBounds(holo::Rect(0.0f, 0.0f, 200.0f, 200.0f));
+    holo::SvgDocument::draw(list, doc, holo::Rect(0.0f, 0.0f, 96.0f, 96.0f));
+    HOLO_EXPECT(!list.isEmpty());
+    HOLO_EXPECT(list.vertices().size() > 16u);
 }

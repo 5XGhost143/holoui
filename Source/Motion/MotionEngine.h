@@ -32,6 +32,8 @@ public:
         float rootFontSize,
         const StyleStore& store,
         bool reducedMotion = false);
+    bool applyActiveSizeOverrides(std::span<LayoutNode> nodes) const;
+    void reapplyVisualValues(std::span<LayoutNode> nodes);
 
 private:
     struct AnimatableValues {
@@ -64,6 +66,17 @@ private:
         ChannelTrack borderColorTrack;
         ChannelTrack opacityTrack;
         ChannelTrack transformTrack;
+        ChannelTrack radiusTrack;
+
+        Vec2 currentSize;
+        Vec2 startSize;
+        Vec2 targetSize;
+        ChannelTrack widthTrack;
+        ChannelTrack heightTrack;
+        bool hasSizeBox = false;
+
+        AnimatableValues postStepVisuals;
+        bool hasPostStepVisuals = false;
 
         Rect previousLayoutBox;
         Vec2 layoutOffsetStart;
@@ -75,7 +88,14 @@ private:
         bool initialized = false;
     };
 
+    struct ViewTransitionSnapshot {
+        Rect borderBox;
+        uint64_t stableKey = 0;
+        uint64_t lastSeenFrame = 0;
+    };
+
     static AnimatableValues extractValues(const ComputedStyle& style);
+    static void clearTransitionTracks(NodeMotionState& state);
     static void writeValues(
         const AnimatableValues& values,
         ComputedStyle& outStyle,
@@ -96,6 +116,7 @@ private:
         const Style& effectiveStyle,
         NodeMotionState& state,
         const AnimatableValues& desired,
+        const Vec2& desiredSize,
         float deltaSeconds,
         float extraDelaySeconds);
     void applyLayoutTransition(
@@ -118,6 +139,7 @@ private:
         float deltaSeconds);
 
     FlatMap<uint64_t, NodeMotionState> _states;
+    FlatMap<uint64_t, ViewTransitionSnapshot> _viewTransitions;
     FrameArena _motionArena{8192};
 };
 }

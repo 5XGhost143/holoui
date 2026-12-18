@@ -19,6 +19,8 @@ struct EffectConstantsData {
 #define uEffectExtra uEffectConstants.effectExtra
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
+[[vk::binding(0, 1)]] [[vk::combinedImageSampler]] Texture2D uBackdropTexture : register(t1);
+[[vk::binding(0, 1)]] [[vk::combinedImageSampler]] SamplerState uBackdropSampler : register(s1);
 #elif defined(HOLO_TARGET_OPENGL)
 #define HOLO_LOC(n) [[vk::location(n)]]
 cbuffer EffectRootConstants : register(b0) {
@@ -32,6 +34,8 @@ cbuffer EffectRootConstants : register(b0) {
 };
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] Texture2D uTexture : register(t0);
 [[vk::binding(0, 0)]] [[vk::combinedImageSampler]] SamplerState uSampler : register(s0);
+[[vk::binding(1, 0)]] [[vk::combinedImageSampler]] Texture2D uBackdropTexture : register(t1);
+[[vk::binding(1, 0)]] [[vk::combinedImageSampler]] SamplerState uBackdropSampler : register(s1);
 #else
 #define HOLO_LOC(n)
 cbuffer EffectRootConstants : register(b0) {
@@ -45,6 +49,8 @@ cbuffer EffectRootConstants : register(b0) {
 };
 Texture2D uTexture : register(t0);
 SamplerState uSampler : register(s0);
+Texture2D uBackdropTexture : register(t1);
+SamplerState uBackdropSampler : register(s1);
 #endif
 
 struct VsInput {
@@ -86,8 +92,15 @@ float roundedBoxSdf(float2 localPoint, float2 halfSize, float4 radii, float clip
         float2 safeH = max(halfSize, float2(0.0001, 0.0001));
         return (length(localPoint / safeH) - 1.0) * min(safeH.x, safeH.y);
     }
-    float radius = min(selectCornerRadius(localPoint, radii), min(halfSize.x, halfSize.y));
-    float2 q = abs(localPoint) - halfSize + radius;
+    float2 activeHalf = halfSize;
+    float4 activeRadii = radii;
+    if (clipShapeMode >= 2.5) {
+        float2 insetMargin = clamp(halfSize * 0.12, float2(2.0, 2.0), float2(12.0, 12.0));
+        activeHalf = max(halfSize - insetMargin, float2(0.0001, 0.0001));
+        activeRadii = max(radii - min(insetMargin.x, insetMargin.y) * 0.5, 0.0);
+    }
+    float radius = min(selectCornerRadius(localPoint, activeRadii), min(activeHalf.x, activeHalf.y));
+    float2 q = abs(localPoint) - activeHalf + radius;
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
 }
 
@@ -184,7 +197,8 @@ float4 psMain(PsInput input) : SV_TARGET {
         rgb = lerp(rgb, 1.0 - saturate(rgb), invertAmount);
     }
 
-    rgb = saturate(rgb) * samplePremul.a;
+    float3 srcUnpremul = saturate(rgb);
+    rgb = srcUnpremul * samplePremul.a;
 
     float coverage = 1.0;
     if (applyMask > 0.5 || clipShapeMode > 0.5) {
@@ -204,5 +218,41 @@ float4 psMain(PsInput input) : SV_TARGET {
     }
 
     float weight = opacity * coverage;
+    int blendModeVal = int(uViewportAndPad.z + 0.5);
+    if (blendModeVal > 0) {
+        float2 invVp = 1.0 / max(uViewportAndPad.xy, float2(1.0, 1.0));
+        float uvY = input.screenPos.y * invVp.y;
+        if (uViewportAndPad.w > 0.5) {
+            uvY = 1.0 - uvY;
+        }
+        float2 backdropUv = float2(input.screenPos.x * invVp.x, uvY);
+        float4 dstPremul = uBackdropTexture.Sample(uBackdropSampler, backdropUv);
+        float dstAlpha = dstPremul.a;
+        float3 dstUnpremul = dstAlpha > 0.0001 ? saturate(dstPremul.rgb / dstAlpha) : float3(0.0, 0.0, 0.0);
+        float3 blended = srcUnpremul;
+        if (blendModeVal == 1) {
+            blended = srcUnpremul * dstUnpremul;
+        } else if (blendModeVal == 2) {
+            blended = srcUnpremul + dstUnpremul - srcUnpremul * dstUnpremul;
+        } else if (blendModeVal == 3) {
+            blended = float3(
+                dstUnpremul.r <= 0.5
+                    ? (2.0 * srcUnpremul.r * dstUnpremul.r)
+                    : (1.0 - 2.0 * (1.0 - srcUnpremul.r) * (1.0 - dstUnpremul.r)),
+                dstUnpremul.g <= 0.5
+                    ? (2.0 * srcUnpremul.g * dstUnpremul.g)
+                    : (1.0 - 2.0 * (1.0 - srcUnpremul.g) * (1.0 - dstUnpremul.g)),
+                dstUnpremul.b <= 0.5
+                    ? (2.0 * srcUnpremul.b * dstUnpremul.b)
+                    : (1.0 - 2.0 * (1.0 - srcUnpremul.b) * (1.0 - dstUnpremul.b)));
+        }
+        float srcAlpha = samplePremul.a * weight;
+        float3 outPremul = dstPremul.rgb * (1.0 - srcAlpha) +
+            srcUnpremul * (srcAlpha * (1.0 - dstAlpha)) +
+            blended * (srcAlpha * dstAlpha);
+        float outAlpha = srcAlpha + dstAlpha * (1.0 - srcAlpha);
+        return float4(outPremul, outAlpha);
+    }
+
     return float4(rgb * weight, samplePremul.a * weight);
 }

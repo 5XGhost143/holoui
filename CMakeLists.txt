@@ -83,15 +83,22 @@ function(holo_compile_hlsl_to_dxbc FXC_EXE SHADER_REL_PATH ENTRY_POINT PROFILE A
 endfunction()
 
 set(HOLO_CORE_SOURCES
+    Source/Core/Accessibility.cpp
     Source/Core/Context.cpp
     Source/DevTools/DevTools.cpp
+    Source/DevTools/LiveDebugBridge.cpp
+    Source/DevTools/UiDebugJson.cpp
     Source/Drawing/Brush.cpp
     Source/Drawing/Color.cpp
     Source/Drawing/DrawList.cpp
+    Source/Drawing/ImageLoader.cpp
     Source/Icons/Icon.cpp
+    Source/Icons/SvgDocument.cpp
     Source/Icons/SvgPath.cpp
     Source/Input/InputState.cpp
     Source/Layout/LayoutEngine.cpp
+    Source/Linux/LinuxPlatform.cpp
+    Source/MacOS/MacOSPlatform.cpp
     Source/Memory/FrameArena.cpp
     Source/Motion/Easing.cpp
     Source/Motion/MotionEngine.cpp
@@ -104,11 +111,15 @@ set(HOLO_CORE_SOURCES
     Source/Style/StyleToken.cpp
     Source/Text/EmbeddedFont.cpp
     Source/Text/FontAtlas.cpp
+    Source/Text/OpenTypeLayout.cpp
     Source/Text/TextLayout.cpp
+    Source/Text/TextShaper.cpp
     Source/Text/TrueTypeFont.cpp
     Source/Text/Utf8.cpp
     Source/Widgets/CompoundWidgets.cpp
+    Source/Widgets/Dockspace.cpp
     Source/Widgets/Widgets.cpp
+    Source/Win32/Win32Accessibility.cpp
     Source/Win32/Win32Platform.cpp
 )
 
@@ -251,7 +262,7 @@ if(WIN32 AND HOLO_BUILD_D3D11)
         PRIVATE ${HOLO_GENERATED_INCLUDE_DIR}
     )
     target_compile_definitions(HoloD3D11 PUBLIC HOLO_HAS_D3D11)
-    target_link_libraries(HoloD3D11 PUBLIC HoloUI d3d11 dxgi)
+    target_link_libraries(HoloD3D11 PUBLIC HoloUI d3d11 dxgi user32)
     target_compile_options(HoloD3D11 PRIVATE ${HOLO_WARNING_FLAGS})
     list(APPEND HOLO_ENABLED_ADAPTERS HoloD3D11)
 endif()
@@ -278,28 +289,20 @@ if(PROJECT_IS_TOP_LEVEL)
         target_compile_options(${TARGET_NAME} PRIVATE ${HOLO_WARNING_FLAGS})
     endfunction()
 
-    if(HOLO_ENABLED_ADAPTERS)
-        holo_add_example(HoloShowcase "examples/Showcase.cpp" HoloBackends)
-    endif()
-    holo_add_example(HoloExamplePureCore "examples/PureCoreMinimal.cpp" HoloUI)
-    if(HOLO_BUILD_VULKAN)
-        holo_add_example(HoloExampleVulkan "examples/VulkanMinimal.cpp" HoloVulkan)
-    endif()
     if(WIN32 AND HOLO_BUILD_D3D11)
-        holo_add_example(HoloExampleD3D11 "examples/D3D11Minimal.cpp" HoloD3D11)
+        holo_add_example(HoloShopDemoD3D11 "examples/ShopDemoD3D11.cpp" HoloD3D11)
+    endif()
+    if(HOLO_BUILD_VULKAN)
+        holo_add_example(HoloShopDemoVulkan "examples/ShopDemoVulkan.cpp" HoloVulkan)
     endif()
 
     enable_testing()
 
-    add_test(NAME HoloExamplePureCoreSmoke COMMAND HoloExamplePureCore --smoke-test)
-
-    if(HOLO_BUILD_VULKAN)
-        add_test(NAME HoloExampleVulkanSmoke COMMAND HoloExampleVulkan --smoke-test)
-        add_test(NAME HoloShowcaseVulkanSmoke COMMAND HoloShowcase --backend=vulkan --smoke-test)
-    endif()
     if(WIN32 AND HOLO_BUILD_D3D11)
-        add_test(NAME HoloExampleD3D11Smoke COMMAND HoloExampleD3D11 --smoke-test)
-        add_test(NAME HoloShowcaseD3D11Smoke COMMAND HoloShowcase --backend=d3d11 --smoke-test)
+        add_test(NAME HoloShopDemoD3D11Smoke COMMAND HoloShopDemoD3D11 --smoke-test)
+    endif()
+    if(HOLO_BUILD_VULKAN)
+        add_test(NAME HoloShopDemoVulkanSmoke COMMAND HoloShopDemoVulkan --smoke-test)
     endif()
 
     file(GLOB_RECURSE HOLO_TEST_SOURCES CONFIGURE_DEPENDS

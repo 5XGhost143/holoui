@@ -1,4 +1,4 @@
-#include "Core/Holo.h"
+#include "HoloUI.h"
 #include "TestRegistry.h"
 
 HOLO_TEST(RenderPlanner_WhenBuilt_EmitsR8AtlasStableHashAndHalfResBlur) {
@@ -92,4 +92,40 @@ HOLO_TEST(RenderPlanner_WhenDeferMainEffectsSet_IsolatesMultipleMainBackdropOutp
     HOLO_EXPECT(mainCompositeSources[0] != mainCompositeSources[1]);
     HOLO_EXPECT(holo::shader::uiHlslSource().find("vsMain") != std::string_view::npos);
     HOLO_EXPECT(holo::shader::effectHlslSource().find("psMain") != std::string_view::npos);
+}
+
+HOLO_TEST(LayerBlendMode_WhenMultiplyOnMainTarget_CopiesBackdropAndSetsBlendConstant) {
+    holo::Context ui;
+    ui.beginFrame(300.0f, 200.0f, 0.0f, 0.0f, false);
+    holo::box(holo::style().width(100).height(80).background("#ff0000"));
+    holo::end();
+    holo::box(holo::style()
+        .position(holo::Absolute)
+        .left(20)
+        .top(20)
+        .width(80)
+        .height(60)
+        .background("#00ff00")
+        .blendMode(holo::BlendMode::Multiply));
+    holo::end();
+    ui.endFrame();
+
+    holo::RenderPlan plan;
+    holo::RenderPlannerOptions opts;
+    opts.supportsMainTargetCopy = true;
+    holo::RenderPlanner::build(ui.drawList(), ui.fontAtlas(), ui.viewportSize(), opts, plan);
+
+    bool foundCopy = false;
+    bool foundBlendQuad = false;
+    for (const holo::RenderStep& step : plan.steps) {
+        if (step.kind == holo::RenderStepKind::CopyBackdrop) {
+            foundCopy = true;
+        } else if (step.kind == holo::RenderStepKind::EffectQuad &&
+            step.blendMode == holo::BlendMode::Multiply) {
+            foundBlendQuad = step.backdropTargetIndex != holo::kNoBackdropTarget &&
+                step.effectConstants.viewportAndPad[2] > 0.5f;
+        }
+    }
+    HOLO_EXPECT(foundCopy);
+    HOLO_EXPECT(foundBlendQuad);
 }

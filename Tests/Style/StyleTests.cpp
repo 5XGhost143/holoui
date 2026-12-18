@@ -1,4 +1,4 @@
-#include "Core/Holo.h"
+#include "HoloUI.h"
 #include "TestRegistry.h"
 
 HOLO_TEST(Resolve_WhenUnitsCalcClampMinAndMaxCombined_ComputesExactPixelValues) {
@@ -257,4 +257,138 @@ HOLO_TEST(RareDataInheritance_WhenParentHasScrollAndTabularNums_InheritsTextOnly
     HOLO_EXPECT(!childComputed.rare->outerShadow.isVisible());
     HOLO_EXPECT(childComputed.rare->tabularNums);
     HOLO_EXPECT(childComputed.rare->whiteSpace == holo::WhiteSpace::PreWrap);
+}
+
+HOLO_TEST(StyleResolve_IntrinsicMaxWidthDoesNotZeroOutAndArenaDestroysFlexBasis) {
+    holo::StyleStore store;
+    holo::FrameArena arena(4096);
+    holo::StyleResolveContext eval;
+    eval.parentSize = holo::Vec2(400.0f, 200.0f);
+    eval.viewportSize = holo::Vec2(800.0f, 600.0f);
+    eval.store = &store;
+    eval.arena = &arena;
+
+    const holo::Style s = holo::style()
+        .maxWidth(holo::fitContent())
+        .flexBasis(holo::calc(holo::percent(50) - holo::px(10)));
+    const holo::ComputedStyle c = holo::ComputedStyle::resolve(s, nullptr, eval);
+    HOLO_EXPECT(!c.maxWidth.has_value());
+    HOLO_EXPECT(c.rare->flexBasis.isSet());
+    arena.reset();
+    HOLO_EXPECT(arena.bytesUsed() == 0u);
+}
+
+HOLO_TEST(Style_ShorthandsSizePaddingMarginRadiusAndTransformAxes_ResolveAccurately) {
+    holo::StyleStore store;
+    holo::FrameArena arena(4096);
+    holo::StyleResolveContext eval;
+    eval.parentSize = holo::Vec2(400.0f, 300.0f);
+    eval.viewportSize = holo::Vec2(800.0f, 600.0f);
+    eval.store = &store;
+    eval.arena = &arena;
+
+    const holo::Style s = holo::style()
+        .size(90, 45)
+        .paddingTop(2).paddingRight(4).paddingBottom(6).paddingLeft(8)
+        .marginTop(1).marginRight(3).marginBottom(5).marginLeft(7)
+        .radiusTop(10).radiusBottom(4)
+        .radiusTopRight(14).radiusBottomLeft(2)
+        .translateX(12).translateY(-6)
+        .scale(2.0f).scaleX(1.5f)
+        .flexAuto().flexDirection(holo::RowReverse);
+
+    const holo::ComputedStyle c = holo::ComputedStyle::resolve(s, nullptr, eval);
+    HOLO_EXPECT_NEAR(c.width.value_or(0.0f), 90.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.height.value_or(0.0f), 45.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.padding.top, 2.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.padding.right, 4.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.padding.bottom, 6.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.padding.left, 8.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.margin.top, 1.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.margin.right, 3.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.margin.bottom, 5.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.margin.left, 7.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.radii.topLeft, 10.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.radii.topRight, 14.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.radii.bottomRight, 4.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.radii.bottomLeft, 2.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.translate.x, 12.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.translate.y, -6.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.scale.x, 1.5f, 0.01f);
+    HOLO_EXPECT_NEAR(c.scale.y, 2.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.flexGrow, 1.0f, 0.01f);
+    HOLO_EXPECT_NEAR(c.flexShrink, 1.0f, 0.01f);
+    HOLO_EXPECT(c.flexDirection == holo::RowReverse);
+
+    const holo::Style pillStyle = holo::style().size(40).roundedFull().radiusLeft(6).radiusRight(8).flexNone();
+    const holo::ComputedStyle pill = holo::ComputedStyle::resolve(pillStyle, nullptr, eval);
+    HOLO_EXPECT_NEAR(pill.width.value_or(0.0f), 40.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pill.radii.topLeft, 6.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pill.radii.bottomRight, 8.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pill.flexGrow, 0.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pill.flexShrink, 0.0f, 0.01f);
+
+    const holo::Style cornerStyle = holo::style()
+        .roundedFull().radiusTopLeft(1).radiusBottomRight(3);
+    const holo::ComputedStyle corners = holo::ComputedStyle::resolve(cornerStyle, nullptr, eval);
+    HOLO_EXPECT_NEAR(corners.radii.topLeft, 1.0f, 0.01f);
+    HOLO_EXPECT_NEAR(corners.radii.topRight, 9999.0f, 0.5f);
+    HOLO_EXPECT_NEAR(corners.radii.bottomRight, 3.0f, 0.01f);
+}
+
+HOLO_TEST(Style_ZoomBoxSizingInsetRingVisibilityAndOverflow_ResolveAndInheritCorrectly) {
+    holo::StyleStore store;
+    holo::FrameArena arena(4096);
+    holo::StyleResolveContext eval;
+    eval.parentSize = holo::Vec2(400.0f, 300.0f);
+    eval.viewportSize = holo::Vec2(800.0f, 600.0f);
+    eval.store = &store;
+    eval.arena = &arena;
+
+    const holo::Style parent = holo::style()
+        .width(100)
+        .padding(10)
+        .fontSize(16)
+        .zoom(1.5f)
+        .boxSizing(holo::ContentBox)
+        .insetRing(3, "#ff6a00")
+        .overflowX(holo::Scroll)
+        .overflowY(holo::Hidden)
+        .scrollMargin(8)
+        .scrollPadding(12)
+        .textDecoration(holo::Underline)
+        .textDecorationColor("#ff0000")
+        .textDecorationStyle(holo::TextDecorationStyle::Wavy)
+        .textIndent(24)
+        .wordSpacing(6)
+        .textBoxTrim(true)
+        .visibility(holo::VisibilityMode::Hidden);
+
+    const holo::ComputedStyle pc = holo::ComputedStyle::resolve(parent, nullptr, eval);
+    HOLO_EXPECT_NEAR(pc.width.value_or(0.0f), 150.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pc.padding.left, 15.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pc.fontSize, 24.0f, 0.01f);
+    HOLO_EXPECT(pc.rare->boxSizing == holo::ContentBox);
+    HOLO_EXPECT_NEAR(pc.rare->insetRingWidth, 3.0f, 0.01f);
+    HOLO_EXPECT(pc.rare->overflowX == holo::Scroll);
+    HOLO_EXPECT(pc.rare->overflowY == holo::Hidden);
+    HOLO_EXPECT_NEAR(pc.rare->scrollMargin, 8.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pc.rare->scrollPadding, 12.0f, 0.01f);
+    HOLO_EXPECT(pc.rare->hasDecorationColor);
+    HOLO_EXPECT(pc.rare->decorationStyle == holo::TextDecorationStyle::Wavy);
+    HOLO_EXPECT_NEAR(pc.rare->textIndent, 24.0f, 0.01f);
+    HOLO_EXPECT_NEAR(pc.rare->wordSpacing, 6.0f, 0.01f);
+    HOLO_EXPECT(pc.rare->textBoxTrim);
+    HOLO_EXPECT(pc.rare->visibilityMode == holo::VisibilityMode::Hidden);
+
+    const holo::ComputedStyle ccInherited = holo::ComputedStyle::resolve(holo::style().padding(4), &pc, eval);
+    HOLO_EXPECT(ccInherited.rare->visibilityMode == holo::VisibilityMode::Hidden);
+    HOLO_EXPECT(ccInherited.rare->decorationStyle == holo::TextDecorationStyle::Wavy);
+    HOLO_EXPECT(ccInherited.rare->boxSizing == holo::BorderBox);
+
+    const holo::ComputedStyle ccShown = holo::ComputedStyle::resolve(
+        holo::style().visibility(holo::VisibilityMode::Visible),
+        &pc,
+        eval);
+    HOLO_EXPECT(ccShown.rare->visibilityMode == holo::VisibilityMode::Visible);
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 
@@ -56,12 +57,16 @@ public:
         }
         const char* start = _src.data() + _pos;
         const char* end = _src.data() + _src.size();
-        char* parsedEnd = nullptr;
-        outVal = std::strtof(start, &parsedEnd);
-        if (parsedEnd == start || parsedEnd > end) {
+        const char* parseStart = start;
+        if (*parseStart == '+' && parseStart + 1 < end &&
+            (std::isdigit(static_cast<unsigned char>(parseStart[1])) || parseStart[1] == '.')) {
+            parseStart += 1;
+        }
+        const std::from_chars_result res = std::from_chars(parseStart, end, outVal);
+        if (res.ec != std::errc{} || res.ptr == parseStart) {
             return false;
         }
-        _pos = static_cast<size_t>(parsedEnd - _src.data());
+        _pos = static_cast<size_t>(res.ptr - _src.data());
         return true;
     }
 

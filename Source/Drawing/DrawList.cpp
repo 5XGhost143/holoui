@@ -108,6 +108,14 @@ void DrawList::setViewportBounds(const Rect& bounds) {
     _clipStack.push_back(bounds);
 }
 
+void DrawList::setPixelScale(float scale) {
+    _pixelScale = std::clamp(scale, 0.5f, 4.0f);
+}
+
+float DrawList::pixelScale() const {
+    return _pixelScale;
+}
+
 void DrawList::pushClipRect(const Rect& clipRect, bool intersectWithCurrent) {
     if (intersectWithCurrent && !_clipStack.empty()) {
         _clipStack.push_back(_clipStack.back().intersect(clipRect));
@@ -277,7 +285,21 @@ void DrawList::addStyledBox(const Rect& rect, const ShapeStyle& style) {
 
     const Brush fill = style.background.withOpacity(opacity);
     const Color border = style.borderColor.withOpacity(opacity);
-    const float borderWidth = std::max(0.0f, style.borderWidth);
+    const float borderTop = style.hasPerSideBorder
+        ? std::max(0.0f, style.borderTop)
+        : std::max(0.0f, style.borderWidth);
+    const float borderRight = style.hasPerSideBorder
+        ? std::max(0.0f, style.borderRight)
+        : std::max(0.0f, style.borderWidth);
+    const float borderBottom = style.hasPerSideBorder
+        ? std::max(0.0f, style.borderBottom)
+        : std::max(0.0f, style.borderWidth);
+    const float borderLeft = style.hasPerSideBorder
+        ? std::max(0.0f, style.borderLeft)
+        : std::max(0.0f, style.borderWidth);
+    const float borderWidth = std::max(
+        std::max(borderTop, borderRight),
+        std::max(borderBottom, borderLeft));
     const bool hasFill = fill.isVisible();
     const bool hasBorder = borderWidth > 0.0f && border.a > 0.0f;
 
@@ -289,19 +311,39 @@ void DrawList::addStyledBox(const Rect& rect, const ShapeStyle& style) {
         DrawVertex prototype;
         if (hasFill) {
             prototype.primaryColor = fill.startColor.toRgba8();
+            prototype.midColor = fill.midColor.toRgba8();
+            prototype.stop3Color = fill.stop3Color.toRgba8();
+            prototype.stop4Color = fill.stop4Color.toRgba8();
             prototype.secondaryColor = fill.endColor.toRgba8();
             prototype.mode = static_cast<float>(brushToPrimitiveMode(fill.kind));
             prototype.gradientAngleRadians = fill.angleDegrees * (kPi / 180.0f);
             prototype.repeatPeriod = fill.repeating ? fill.repeatPeriod : 1.0f;
+            prototype.gradientMidStop = fill.hasMidStop
+                ? std::clamp(fill.midStop, 0.01f, 0.98f)
+                : -1.0f;
+            prototype.gradientStop3 = fill.stop3;
+            prototype.gradientStop4 = fill.stop4;
         } else {
             prototype.primaryColor = 0u;
+            prototype.midColor = 0u;
+            prototype.stop3Color = 0u;
+            prototype.stop4Color = 0u;
             prototype.secondaryColor = 0u;
             prototype.mode = static_cast<float>(PrimitiveMode::RoundedSolid);
             prototype.repeatPeriod = 1.0f;
+            prototype.gradientMidStop = -1.0f;
+            prototype.gradientStop3 = -1.0f;
+            prototype.gradientStop4 = -1.0f;
         }
 
         prototype.borderColor = hasBorder ? border.toRgba8() : 0u;
         prototype.borderWidth = hasBorder ? borderWidth : 0.0f;
+        if (hasBorder) {
+            prototype.borderTop = borderTop;
+            prototype.borderRight = borderRight;
+            prototype.borderBottom = borderBottom;
+            prototype.borderLeft = borderLeft;
+        }
         prototype.rectHalfSize = Vec2(rect.width * 0.5f, rect.height * 0.5f);
         prototype.cornerRadii = clampedRadii;
         prototype.borderStyle = static_cast<float>(style.borderStyle);
@@ -329,6 +371,10 @@ void DrawList::addStyledBox(const Rect& rect, const ShapeStyle& style) {
             ringProto.mode = static_cast<float>(PrimitiveMode::RoundedSolid);
             ringProto.borderColor = ringColor.toRgba8();
             ringProto.borderWidth = style.outlineWidth;
+            ringProto.borderTop = style.outlineWidth;
+            ringProto.borderRight = style.outlineWidth;
+            ringProto.borderBottom = style.outlineWidth;
+            ringProto.borderLeft = style.outlineWidth;
             ringProto.rectHalfSize = Vec2(ringRect.width * 0.5f, ringRect.height * 0.5f);
             ringProto.cornerRadii = ringRadii;
             ringProto.squircleFactor = style.squircle ? 1.0f : 0.0f;
@@ -404,7 +450,8 @@ void DrawList::addTexturedRect(
     const Vec2& uvMin,
     const Vec2& uvMax,
     const Color& tint,
-    TextureId textureId) {
+    TextureId textureId,
+    const CornerRadii& radii) {
     if (rect.isEmpty() || tint.a <= 0.0f) {
         return;
     }
@@ -413,8 +460,68 @@ void DrawList::addTexturedRect(
     prototype.primaryColor = tint.toRgba8();
     prototype.mode = static_cast<float>(PrimitiveMode::TexturedQuad);
     prototype.borderStyle = textureId == kFontAtlasTexture ? 1.0f : 0.0f;
+    if (textureId != kFontAtlasTexture && !radii.isZero()) {
+        prototype.rectHalfSize = Vec2(rect.width * 0.5f, rect.height * 0.5f);
+        prototype.cornerRadii = radii.clamped(rect.width, rect.height);
+    }
     const Vec2 center(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f);
     emitQuad(rect, center, uvMin, uvMax, prototype, textureId);
+}
+
+void DrawList::addNineSlice(
+    const Rect& rect,
+    TextureId textureId,
+    float top,
+    float right,
+    float bottom,
+    float left,
+    const Vec2& textureSize,
+    const Color& tint) {
+    if (rect.isEmpty() || textureId == kNoTexture || tint.a <= 0.0f) {
+        return;
+    }
+
+    const float dl = std::max(0.0f, left);
+    const float dr = std::max(0.0f, right);
+    const float dt = std::max(0.0f, top);
+    const float db = std::max(0.0f, bottom);
+    const float hScale = (dl + dr > rect.width && (dl + dr) > 0.0f) ? (rect.width / (dl + dr)) : 1.0f;
+    const float vScale = (dt + db > rect.height && (dt + db) > 0.0f) ? (rect.height / (dt + db)) : 1.0f;
+    const float xL = dl * hScale;
+    const float xR = dr * hScale;
+    const float yT = dt * vScale;
+    const float yB = db * vScale;
+    const float xMid = std::max(0.0f, rect.width - xL - xR);
+    const float yMid = std::max(0.0f, rect.height - yT - yB);
+
+    const float uL = textureSize.x > 0.0f ? std::clamp(dl / textureSize.x, 0.0f, 0.49f) : 0.3333f;
+    const float uR = textureSize.x > 0.0f ? 1.0f - std::clamp(dr / textureSize.x, 0.0f, 0.49f) : 0.6667f;
+    const float vT = textureSize.y > 0.0f ? std::clamp(dt / textureSize.y, 0.0f, 0.49f) : 0.3333f;
+    const float vB = textureSize.y > 0.0f ? 1.0f - std::clamp(db / textureSize.y, 0.0f, 0.49f) : 0.6667f;
+
+    const float xs[4] = {rect.x, rect.x + xL, rect.x + xL + xMid, rect.right()};
+    const float ys[4] = {rect.y, rect.y + yT, rect.y + yT + yMid, rect.bottom()};
+    const float us[4] = {0.0f, uL, std::max(uL, uR), 1.0f};
+    const float vs[4] = {0.0f, vT, std::max(vT, vB), 1.0f};
+
+    for (int row = 0; row < 3; row++) {
+        const float ch = ys[row + 1] - ys[row];
+        if (ch <= 0.01f) {
+            continue;
+        }
+        for (int col = 0; col < 3; col++) {
+            const float cw = xs[col + 1] - xs[col];
+            if (cw <= 0.01f) {
+                continue;
+            }
+            addTexturedRect(
+                Rect(xs[col], ys[row], cw, ch),
+                Vec2(us[col], vs[row]),
+                Vec2(us[col + 1], vs[row + 1]),
+                tint,
+                textureId);
+        }
+    }
 }
 
 void DrawList::addTextLayout(
@@ -437,20 +544,49 @@ void DrawList::addTextLayout(
     }
 
     if (style.textShadow.isVisible()) {
+        const float blurPx = std::max(0.0f, style.textShadow.blur);
+        const float spread = std::min(blurPx * 0.35f, 3.0f);
+        static const Vec2 kBlurOffsets[4] = {
+            Vec2(-1.0f, 0.0f),
+            Vec2(1.0f, 0.0f),
+            Vec2(0.0f, -1.0f),
+            Vec2(0.0f, 1.0f)
+        };
+        const bool multiTap = blurPx > 0.5f;
+        const Color centerColor = multiTap
+            ? style.textShadow.color.withOpacity(0.42f)
+            : style.textShadow.color;
+        const Color ringColor = style.textShadow.color.withOpacity(0.18f);
+
         for (const PositionedGlyph& glyph : layout.glyphs) {
             if (!glyph.hasGeometry) {
                 continue;
             }
-            const Rect shadowQuad(
+            const Rect baseShadowQuad(
                 origin.x + glyph.quad.x + style.textShadow.offset.x,
                 origin.y + glyph.quad.y + style.textShadow.offset.y,
                 glyph.quad.width,
                 glyph.quad.height);
+            if (multiTap) {
+                for (int t = 0; t < 4; t++) {
+                    const Rect tapQuad(
+                        baseShadowQuad.x + kBlurOffsets[t].x * spread,
+                        baseShadowQuad.y + kBlurOffsets[t].y * spread,
+                        baseShadowQuad.width,
+                        baseShadowQuad.height);
+                    addTexturedRect(
+                        tapQuad,
+                        glyph.uvMin,
+                        glyph.uvMax,
+                        ringColor,
+                        kFontAtlasTexture);
+                }
+            }
             addTexturedRect(
-                shadowQuad,
+                baseShadowQuad,
                 glyph.uvMin,
                 glyph.uvMax,
-                style.textShadow.color,
+                centerColor,
                 kFontAtlasTexture);
         }
     }
@@ -460,18 +596,29 @@ void DrawList::addTextLayout(
         return;
     }
 
+    const float snapScale = _pixelScale;
+    const float invSnapScale = 1.0f / snapScale;
     const float totalWidth = std::max(1.0f, layout.measuredSize.x);
     for (const PositionedGlyph& glyph : layout.glyphs) {
         if (!glyph.hasGeometry) {
             continue;
         }
+        const float snappedX = std::round((origin.x + glyph.quad.x) * snapScale) * invSnapScale;
+        const float snappedY = std::round((origin.y + glyph.quad.y) * snapScale) * invSnapScale;
         const Rect glyphQuad(
-            origin.x + glyph.quad.x,
-            origin.y + glyph.quad.y,
+            snappedX,
+            snappedY,
             glyph.quad.width,
             glyph.quad.height);
         Color glyphTint = style.color;
-        if (hasGradient) {
+        if (glyph.hasOverrideColor) {
+            const uint32_t c = glyph.overrideRgba8;
+            glyphTint = Color(
+                static_cast<float>((c >> 24) & 0xFFu) / 255.0f,
+                static_cast<float>((c >> 16) & 0xFFu) / 255.0f,
+                static_cast<float>((c >> 8) & 0xFFu) / 255.0f,
+                (static_cast<float>(c & 0xFFu) / 255.0f) * style.color.a);
+        } else if (hasGradient) {
             const float centerFactor = (glyph.quad.x + glyph.quad.width * 0.5f) / totalWidth;
             glyphTint = evaluateTextGradientColor(style.gradientFill, centerFactor);
         }
@@ -479,17 +626,48 @@ void DrawList::addTextLayout(
     }
 
     if (style.decoration != TextDecoration::None) {
-        const Color decoColor = hasGradient ? style.gradientFill.startColor : style.color;
+        const Color decoColor = style.hasDecorationColor
+            ? style.decorationColor
+            : (hasGradient ? style.gradientFill.startColor : style.color);
+        const float thick = std::max(0.5f, style.decorationThickness);
         for (const TextLineSpan& line : layout.lines) {
             if (line.width <= 0.0f) {
                 continue;
             }
+            const float lineX = origin.x + line.x;
             const float lineY = style.decoration == TextDecoration::Underline
                 ? origin.y + line.baselineY + style.underlineOffset
                 : origin.y + line.baselineY - line.ascent * 0.32f;
-            addFilledRect(
-                Rect(origin.x + line.x, lineY, line.width, style.decorationThickness),
-                decoColor);
+            if (style.decorationStyle == TextDecorationStyle::Solid) {
+                addFilledRect(Rect(lineX, lineY, line.width, thick), decoColor);
+            } else if (style.decorationStyle == TextDecorationStyle::Dashed) {
+                const float dashW = std::max(4.0f, thick * 3.0f);
+                const float gapW = std::max(3.0f, thick * 2.0f);
+                for (float dx = 0.0f; dx < line.width; dx += dashW + gapW) {
+                    const float w = std::min(dashW, line.width - dx);
+                    addFilledRect(Rect(lineX + dx, lineY, w, thick), decoColor);
+                }
+            } else if (style.decorationStyle == TextDecorationStyle::Dotted) {
+                const float dotW = std::max(1.5f, thick);
+                const float stepW = dotW * 2.4f;
+                const CornerRadii dotRadii(dotW * 0.5f);
+                for (float dx = 0.0f; dx < line.width; dx += stepW) {
+                    addFilledRect(Rect(lineX + dx, lineY, dotW, dotW), decoColor, dotRadii);
+                }
+            } else {
+                const float segW = std::max(3.0f, thick * 2.0f);
+                const float amp = std::max(1.5f, thick * 1.1f);
+                for (float dx = 0.0f; dx < line.width; dx += segW) {
+                    const float nextDx = std::min(line.width, dx + segW);
+                    const float phase0 = std::sin((dx / segW) * 1.5707963f);
+                    const float phase1 = std::sin((nextDx / segW) * 1.5707963f);
+                    const float y0 = lineY + phase0 * amp;
+                    const float y1 = lineY + phase1 * amp;
+                    const float minY = std::min(y0, y1);
+                    const float segH = std::max(thick, std::fabs(y1 - y0) + thick);
+                    addFilledRect(Rect(lineX + dx, minY, nextDx - dx, segH), decoColor);
+                }
+            }
         }
     }
 }
@@ -787,7 +965,7 @@ std::span<const DrawCommand> DrawList::commands() const {
 }
 
 uint64_t DrawList::frameHash() const {
-    static_assert(sizeof(DrawVertex) == 92, "DrawVertex must remain tightly packed");
+    static_assert(sizeof(DrawVertex) == 136, "DrawVertex must remain tightly packed");
     uint64_t h = kHashOffset;
     const uint64_t counts[3] = {
         static_cast<uint64_t>(_vertices.size()),
@@ -814,6 +992,8 @@ uint64_t DrawList::frameHash() const {
             h = hashBytes(h, &cmd.effect.radii, sizeof(cmd.effect.radii));
             h = hashBytes(h, &cmd.effect.blurRadius, sizeof(cmd.effect.blurRadius));
             h = hashBytes(h, &cmd.effect.opacity, sizeof(cmd.effect.opacity));
+            h = hashBytes(h, &cmd.effect.clipShape, sizeof(cmd.effect.clipShape));
+            h = hashBytes(h, &cmd.effect.blendMode, sizeof(cmd.effect.blendMode));
         }
     }
     return h == 0 ? 1 : h;

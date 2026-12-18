@@ -1,4 +1,4 @@
-#include "Core/Holo.h"
+#include "HoloUI.h"
 #include "TestRegistry.h"
 
 #include <cmath>
@@ -208,4 +208,153 @@ HOLO_TEST(Step_WhenScrollDrivenAnimationActive_FollowsScrollContainerProgress) {
     const float halfway = runFrame(-2.5f);
     HOLO_EXPECT_NEAR(atTop, 0.2f, 0.02f);
     HOLO_EXPECT(halfway > 0.4f && halfway < 0.9f);
+}
+
+HOLO_TEST(Step_WhenViewTransitionHandOffOccurs_InterpolatesBetweenDisjointNodes) {
+    holo::Context ui;
+    ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, 0.016f);
+    holo::box(holo::style().width(80).height(40).viewTransition("heroCard"));
+    holo::end();
+    ui.endFrame();
+
+    ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, 0.05f);
+    holo::box(holo::style().flex(holo::Row));
+    holo::box(holo::style().width(200).height(40));
+    holo::end();
+    holo::box(holo::style().width(80).height(40).viewTransition("heroCard"));
+    holo::end();
+    holo::end();
+    ui.endFrame();
+
+    const holo::LayoutNode& handoffTarget = ui.layout().node(2);
+    HOLO_EXPECT(handoffTarget.borderBox.x > 150.0f);
+    HOLO_EXPECT(handoffTarget.computed.translate.x < -20.0f);
+}
+
+HOLO_TEST(Step_WhenWidthHeightOrRadiusTransitionsActive_InterpolatesLayoutSizeAndRadii) {
+    holo::Context ui;
+    auto runPanel = [&](bool expanded, float dt) {
+        ui.beginFrame(600.0f, 400.0f, 0.0f, 0.0f, false, dt);
+        holo::box(holo::style().flex(holo::Column));
+        holo::box(holo::style()
+            .width(expanded ? 240.0f : 120.0f)
+            .height(expanded ? 140.0f : 40.0f)
+            .radius(expanded ? 24.0f : 4.0f)
+            .transition(holo::TransitionProperty::LayoutSize, 0.4f, holo::Linear)
+            .transition(holo::TransitionProperty::Radius, 0.4f, holo::Linear));
+        holo::end();
+        holo::box(holo::style().width(100).height(30));
+        holo::end();
+        holo::end();
+        ui.endFrame();
+    };
+
+    runPanel(false, 0.016f);
+    HOLO_EXPECT_NEAR(ui.layout().node(1).borderBox.width, 120.0f, 0.1f);
+    HOLO_EXPECT_NEAR(ui.layout().node(1).borderBox.height, 40.0f, 0.1f);
+    HOLO_EXPECT_NEAR(ui.layout().node(2).borderBox.y, 40.0f, 0.1f);
+
+    runPanel(true, 0.2f);
+    HOLO_EXPECT_NEAR(ui.layout().node(1).borderBox.width, 180.0f, 1.0f);
+    HOLO_EXPECT_NEAR(ui.layout().node(1).borderBox.height, 90.0f, 1.0f);
+    HOLO_EXPECT_NEAR(ui.layout().node(1).computed.radii.topLeft, 14.0f, 0.5f);
+    HOLO_EXPECT_NEAR(ui.layout().node(2).borderBox.y, 90.0f, 1.0f);
+}
+
+HOLO_TEST(MotionEngine_WhenHoverAnimationReentered_ResetsElapsedAndResolvesHoverFlags) {
+    holo::Context ui;
+    const holo::Keyframes pulse = holo::keyframes()
+        .at(0.0f, holo::style().opacity(0.2f))
+        .at(1.0f, holo::style().opacity(1.0f));
+
+    auto runHover = [&](bool hovered, float dt) {
+        ui.beginFrame(400.0f, 200.0f, hovered ? 50.0f : 350.0f, 50.0f, false, dt);
+        holo::box(holo::style()
+            .width(120)
+            .height(80)
+            .background("#222222")
+            .transition(holo::TransitionProperty::Opacity, 0.2f)
+            .hover(holo::style().background("#ff6a00").animation(pulse, 0.2f, 1)));
+        holo::end();
+        ui.endFrame();
+    };
+
+    runHover(true, 0.016f);
+    runHover(true, 0.25f);
+    runHover(true, 0.016f);
+    HOLO_EXPECT_NEAR(ui.layout().node(0).computed.opacity, 1.0f, 0.05f);
+    HOLO_EXPECT(ui.layout().node(0).computed.background.startColor.r > 0.8f);
+
+    runHover(false, 0.016f);
+    runHover(true, 0.016f);
+    runHover(true, 0.016f);
+    HOLO_EXPECT(ui.layout().node(0).computed.opacity < 0.9f);
+}
+
+HOLO_TEST(MotionEngine_AnimationDelayDirectionAndFillMode_BehaveAccurately) {
+    holo::Context ui;
+    const holo::Keyframes fade = holo::keyframes()
+        .at(0.0f, holo::style().opacity(0.2f))
+        .at(1.0f, holo::style().opacity(1.0f));
+
+    auto stepBox = [&](
+        holo::AnimationDirection dir,
+        holo::AnimationFillMode fill,
+        float delaySec,
+        int iters,
+        float dt) -> float {
+        ui.beginFrame(300.0f, 200.0f, 0.0f, 0.0f, false, dt);
+        holo::box(holo::style()
+            .size(80, 40)
+            .opacity(0.55f)
+            .animation(fade, 0.2f, iters, holo::Linear)
+            .animationDelay(delaySec)
+            .animationDirection(dir)
+            .animationFillMode(fill));
+        holo::end();
+        ui.endFrame();
+        return ui.layout().node(0).computed.opacity;
+    };
+
+    const float duringDelay = stepBox(
+        holo::AnimationDirection::Reverse,
+        holo::AnimationFillMode::Both,
+        0.1f,
+        1,
+        0.05f);
+    HOLO_EXPECT_NEAR(duringDelay, 1.0f, 0.02f);
+
+    (void)stepBox(holo::AnimationDirection::Reverse, holo::AnimationFillMode::Both, 0.1f, 1, 0.10f);
+    const float reverseMid = stepBox(
+        holo::AnimationDirection::Reverse,
+        holo::AnimationFillMode::Both,
+        0.1f,
+        1,
+        0.20f);
+    HOLO_EXPECT_NEAR(reverseMid, 0.8f, 0.05f);
+
+    const float afterReverse = stepBox(
+        holo::AnimationDirection::Reverse,
+        holo::AnimationFillMode::Both,
+        0.1f,
+        1,
+        0.05f);
+    HOLO_EXPECT_NEAR(afterReverse, 0.2f, 0.02f);
+
+    holo::Context uiNone;
+    auto stepNone = [&](float dt) -> float {
+        uiNone.beginFrame(300.0f, 200.0f, 0.0f, 0.0f, false, dt);
+        holo::box(holo::style()
+            .size(80, 40)
+            .opacity(0.55f)
+            .animation(fade, 0.2f, 1, holo::Linear)
+            .animationDirection(holo::AnimationDirection::Normal)
+            .animationFillMode(holo::AnimationFillMode::None));
+        holo::end();
+        uiNone.endFrame();
+        return uiNone.layout().node(0).computed.opacity;
+    };
+    (void)stepNone(0.25f);
+    const float finishedNone = stepNone(0.05f);
+    HOLO_EXPECT_NEAR(finishedNone, 0.55f, 0.02f);
 }

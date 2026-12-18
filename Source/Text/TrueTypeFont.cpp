@@ -63,6 +63,109 @@ void flattenQuadBezier(
     }
 }
 
+void flattenCubicBezier(
+    const Vec2& p0,
+    const Vec2& p1,
+    const Vec2& p2,
+    const Vec2& p3,
+    std::vector<Vec2>& outPoints) {
+    constexpr int kCubicSteps = 8;
+    for (int step = 1; step <= kCubicSteps; step++) {
+        const float t = static_cast<float>(step) / static_cast<float>(kCubicSteps);
+        const float inv = 1.0f - t;
+        const float inv2 = inv * inv;
+        const float t2 = t * t;
+        const float x = inv2 * inv * p0.x + 3.0f * inv2 * t * p1.x + 3.0f * inv * t2 * p2.x + t2 * t * p3.x;
+        const float y = inv2 * inv * p0.y + 3.0f * inv2 * t * p1.y + 3.0f * inv * t2 * p2.y + t2 * t * p3.y;
+        outPoints.push_back(Vec2(x, y));
+    }
+}
+
+uint32_t readCffOffset(const std::vector<uint8_t>& buf, size_t pos, uint8_t offSize) {
+    uint32_t val = 0;
+    for (uint8_t i = 0; i < offSize; i++) {
+        if (pos + i >= buf.size()) {
+            return 0;
+        }
+        val = (val << 8u) | buf[pos + i];
+    }
+    return val;
+}
+
+bool readCffIndex(
+    const std::vector<uint8_t>& buf,
+    size_t indexStart,
+    size_t limitEnd,
+    size_t& outIndexEnd,
+    std::vector<uint32_t>* outOffsets,
+    std::vector<uint32_t>* outLengths) {
+    if (indexStart + 2 > limitEnd) {
+        return false;
+    }
+    const uint16_t count = readU16(buf, indexStart);
+    if (count == 0) {
+        outIndexEnd = indexStart + 2;
+        if (outOffsets != nullptr && outLengths != nullptr) {
+            outOffsets->clear();
+            outLengths->clear();
+        }
+        return true;
+    }
+    if (indexStart + 3 > limitEnd) {
+        return false;
+    }
+    const uint8_t offSize = buf[indexStart + 2];
+    if (offSize < 1 || offSize > 4) {
+        return false;
+    }
+    const size_t offsetsStart = indexStart + 3;
+    const size_t offsetsBytes = (static_cast<size_t>(count) + 1u) * static_cast<size_t>(offSize);
+    if (offsetsStart + offsetsBytes > limitEnd) {
+        return false;
+    }
+    const size_t dataBase = offsetsStart + offsetsBytes - 1u;
+    const uint32_t lastOff = readCffOffset(
+        buf,
+        offsetsStart + static_cast<size_t>(count) * offSize,
+        offSize);
+    if (lastOff == 0 || dataBase + static_cast<size_t>(lastOff) > limitEnd) {
+        return false;
+    }
+    outIndexEnd = dataBase + static_cast<size_t>(lastOff);
+
+    if (outOffsets != nullptr && outLengths != nullptr) {
+        outOffsets->clear();
+        outLengths->clear();
+        outOffsets->reserve(count);
+        outLengths->reserve(count);
+        for (uint16_t i = 0; i < count; i++) {
+            const uint32_t s = readCffOffset(buf, offsetsStart + static_cast<size_t>(i) * offSize, offSize);
+            const uint32_t e = readCffOffset(
+                buf,
+                offsetsStart + static_cast<size_t>(i + 1u) * offSize,
+                offSize);
+            if (e < s || dataBase + static_cast<size_t>(e) > limitEnd) {
+                outOffsets->push_back(0);
+                outLengths->push_back(0);
+            } else {
+                outOffsets->push_back(static_cast<uint32_t>(dataBase + s));
+                outLengths->push_back(e - s);
+            }
+        }
+    }
+    return true;
+}
+
+int cffSubrBias(size_t count) {
+    if (count < 1240u) {
+        return 107;
+    }
+    if (count < 33900u) {
+        return 1131;
+    }
+    return 32768;
+}
+
 Vec2 transformFontPoint(
     float x,
     float y,
@@ -78,6 +181,11 @@ Vec2 transformFontPoint(
 
 bool TrueTypeFont::loadFromMemory(std::span<const uint8_t> data) {
     _isValid = false;
+    _isCff = false;
+    _cffCharStrings.clear();
+    _cffGlobalSubrs.clear();
+    _cffLocalSubrs.clear();
+    _openTypeLayout.clear();
     _data.assign(data.begin(), data.end());
     if (_data.size() < kSfntHeaderSize) {
         return false;
@@ -109,6 +217,14 @@ bool TrueTypeFont::loadFromMemory(std::span<const uint8_t> data) {
     uint32_t hmtxLength = 0;
     uint32_t maxpLength = 0;
     uint32_t locaLength = 0;
+    uint32_t cffOffset = 0;
+    uint32_t cffLength = 0;
+    uint32_t gsubOffset = 0;
+    uint32_t gsubLength = 0;
+    uint32_t gposOffset = 0;
+    uint32_t gposLength = 0;
+    uint32_t gdefOffset = 0;
+    uint32_t gdefLength = 0;
     _headOffset = 0;
     _hheaOffset = 0;
     _hmtxOffset = 0;
@@ -116,6 +232,10 @@ bool TrueTypeFont::loadFromMemory(std::span<const uint8_t> data) {
     _locaOffset = 0;
     _glyfOffset = 0;
     _glyfLength = 0;
+    _colrOffset = 0;
+    _colrLength = 0;
+    _cpalOffset = 0;
+    _cpalLength = 0;
 
     for (uint16_t i = 0; i < numTables; i++) {
         const size_t entry = directoryOffset + kSfntHeaderSize + static_cast<size_t>(i) * kTableRecordSize;
@@ -145,16 +265,36 @@ bool TrueTypeFont::loadFromMemory(std::span<const uint8_t> data) {
         } else if (tag == makeTag('g', 'l', 'y', 'f')) {
             _glyfOffset = offset;
             _glyfLength = length;
+        } else if (tag == makeTag('C', 'F', 'F', ' ')) {
+            cffOffset = offset;
+            cffLength = length;
         } else if (tag == makeTag('c', 'm', 'a', 'p')) {
             cmapOffset = offset;
             cmapLength = length;
         } else if (tag == makeTag('k', 'e', 'r', 'n')) {
             kernOffset = offset;
+        } else if (tag == makeTag('C', 'O', 'L', 'R')) {
+            _colrOffset = offset;
+            _colrLength = length;
+        } else if (tag == makeTag('C', 'P', 'A', 'L')) {
+            _cpalOffset = offset;
+            _cpalLength = length;
+        } else if (tag == makeTag('G', 'S', 'U', 'B')) {
+            gsubOffset = offset;
+            gsubLength = length;
+        } else if (tag == makeTag('G', 'P', 'O', 'S')) {
+            gposOffset = offset;
+            gposLength = length;
+        } else if (tag == makeTag('G', 'D', 'E', 'F')) {
+            gdefOffset = offset;
+            gdefLength = length;
         }
     }
 
+    const bool hasTtf = _locaOffset != 0 && _glyfOffset != 0;
+    const bool hasCff = cffOffset != 0 && cffLength >= 4;
     if (_headOffset == 0 || _hheaOffset == 0 || _hmtxOffset == 0 ||
-        _maxpOffset == 0 || _locaOffset == 0 || _glyfOffset == 0 || cmapOffset == 0) {
+        _maxpOffset == 0 || cmapOffset == 0 || (!hasTtf && !hasCff)) {
         return false;
     }
 
@@ -171,15 +311,28 @@ bool TrueTypeFont::loadFromMemory(std::span<const uint8_t> data) {
     _numHMetrics = readU16(_data, static_cast<size_t>(_hheaOffset) + 34);
     _numGlyphs = readU16(_data, static_cast<size_t>(_maxpOffset) + 4);
 
-    if (_unitsPerEm == 0 || _numGlyphs == 0 || _numHMetrics == 0 ||
-        (_indexToLocFormat != 0 && _indexToLocFormat != 1)) {
+    if (_unitsPerEm == 0 || _numGlyphs == 0 || _numHMetrics == 0) {
         return false;
     }
 
-    const size_t requiredLocaBytes = (static_cast<size_t>(_numGlyphs) + 1) *
-        (_indexToLocFormat == 0 ? 2 : 4);
+    if (!hasTtf) {
+        if (!parseCffTable(cffOffset, cffLength)) {
+            return false;
+        }
+        _isCff = true;
+    } else {
+        if (_indexToLocFormat != 0 && _indexToLocFormat != 1) {
+            return false;
+        }
+        const size_t requiredLocaBytes = (static_cast<size_t>(_numGlyphs) + 1) *
+            (_indexToLocFormat == 0 ? 2 : 4);
+        if (locaLength < requiredLocaBytes) {
+            return false;
+        }
+    }
+
     const size_t requiredHmtxBytes = static_cast<size_t>(_numHMetrics) * 4;
-    if (locaLength < requiredLocaBytes || hmtxLength < requiredHmtxBytes) {
+    if (hmtxLength < requiredHmtxBytes) {
         return false;
     }
 
@@ -248,8 +401,13 @@ bool TrueTypeFont::loadFromMemory(std::span<const uint8_t> data) {
         }
     }
 
+    _openTypeLayout.load(_data, gsubOffset, gsubLength, gposOffset, gposLength, gdefOffset, gdefLength);
     _isValid = true;
     return true;
+}
+
+const OpenTypeLayout& TrueTypeFont::openTypeLayout() const {
+    return _openTypeLayout;
 }
 
 bool TrueTypeFont::loadFromFile(std::string_view filePath) {
@@ -465,6 +623,10 @@ void TrueTypeFont::appendGlyphSegments(
     int recursionDepth,
     std::vector<LineSegment>& outSegments) const {
     if (recursionDepth > kMaxCompositeDepth || glyphIndex >= _numGlyphs) {
+        return;
+    }
+    if (_isCff) {
+        appendCffGlyphSegments(glyphIndex, m00, m01, m10, m11, dx, dy, outSegments);
         return;
     }
 
@@ -740,7 +902,8 @@ void TrueTypeFont::appendGlyphSegments(
 RasterizedGlyph TrueTypeFont::rasterizeGlyph(
     uint32_t glyphIndex,
     float scale,
-    float emboldenPixels) const {
+    float emboldenPixels,
+    float italicSkew) const {
     RasterizedGlyph result;
     if (!_isValid || !(scale > 0.0f) || !std::isfinite(scale)) {
         return result;
@@ -750,7 +913,16 @@ RasterizedGlyph TrueTypeFont::rasterizeGlyph(
     result.advanceX = glyphAdvance(glyphIndex, scale) + extraAdvance;
 
     std::vector<LineSegment> segments;
-    appendGlyphSegments(glyphIndex, scale, 0.0f, 0.0f, scale, 0.0f, 0.0f, 0, segments);
+    appendGlyphSegments(
+        glyphIndex,
+        scale,
+        scale * italicSkew,
+        0.0f,
+        scale,
+        0.0f,
+        0.0f,
+        0,
+        segments);
     if (segments.empty()) {
         return result;
     }
@@ -872,5 +1044,489 @@ RasterizedGlyph TrueTypeFont::rasterizeGlyph(
     }
 
     return result;
+}
+
+bool TrueTypeFont::parseCffTable(uint32_t cffOffset, uint32_t cffLength) {
+    const size_t cffBase = static_cast<size_t>(cffOffset);
+    const size_t cffEnd = cffBase + static_cast<size_t>(cffLength);
+    if (cffEnd > _data.size() || cffLength < 4) {
+        return false;
+    }
+    const uint8_t hdrSize = _data[cffBase + 2];
+    if (hdrSize < 4 || cffBase + hdrSize > cffEnd) {
+        return false;
+    }
+
+    size_t cursor = cffBase + hdrSize;
+    if (!readCffIndex(_data, cursor, cffEnd, cursor, nullptr, nullptr)) {
+        return false;
+    }
+
+    std::vector<uint32_t> topDictOffs;
+    std::vector<uint32_t> topDictLens;
+    if (!readCffIndex(_data, cursor, cffEnd, cursor, &topDictOffs, &topDictLens) ||
+        topDictOffs.empty()) {
+        return false;
+    }
+
+    if (!readCffIndex(_data, cursor, cffEnd, cursor, nullptr, nullptr)) {
+        return false;
+    }
+
+    std::vector<uint32_t> gsubOffs;
+    std::vector<uint32_t> gsubLens;
+    if (!readCffIndex(_data, cursor, cffEnd, cursor, &gsubOffs, &gsubLens)) {
+        return false;
+    }
+    _cffGlobalSubrs.reserve(gsubOffs.size());
+    for (size_t i = 0; i < gsubOffs.size(); i++) {
+        _cffGlobalSubrs.push_back(ByteRange{gsubOffs[i], gsubLens[i]});
+    }
+
+    uint32_t charStringsRel = 0;
+    uint32_t privateSize = 0;
+    uint32_t privateRel = 0;
+    auto parseDict = [&](size_t start, size_t end, auto onOp) {
+        std::vector<int32_t> nums;
+        size_t pos = start;
+        while (pos < end) {
+            const uint8_t b0 = _data[pos++];
+            if (b0 <= 21) {
+                uint16_t op = b0;
+                if (b0 == 12 && pos < end) {
+                    op = static_cast<uint16_t>(256u + _data[pos++]);
+                }
+                onOp(op, nums);
+                nums.clear();
+            } else if (b0 == 28 && pos + 2 <= end) {
+                nums.push_back(readS16(_data, pos));
+                pos += 2;
+            } else if (b0 == 29 && pos + 4 <= end) {
+                nums.push_back(static_cast<int32_t>(readU32(_data, pos)));
+                pos += 4;
+            } else if (b0 == 30) {
+                while (pos < end) {
+                    const uint8_t nib = _data[pos++];
+                    if ((nib & 0x0Fu) == 0x0Fu || ((nib >> 4u) & 0x0Fu) == 0x0Fu) {
+                        break;
+                    }
+                }
+                nums.push_back(0);
+            } else if (b0 >= 32 && b0 <= 246) {
+                nums.push_back(static_cast<int32_t>(b0) - 139);
+            } else if (b0 >= 247 && b0 <= 250 && pos < end) {
+                const uint8_t b1 = _data[pos++];
+                nums.push_back((static_cast<int32_t>(b0) - 247) * 256 + static_cast<int32_t>(b1) + 108);
+            } else if (b0 >= 251 && b0 <= 254 && pos < end) {
+                const uint8_t b1 = _data[pos++];
+                nums.push_back(-(static_cast<int32_t>(b0) - 251) * 256 - static_cast<int32_t>(b1) - 108);
+            }
+        }
+    };
+
+    parseDict(
+        topDictOffs[0],
+        topDictOffs[0] + topDictLens[0],
+        [&](uint16_t op, const std::vector<int32_t>& nums) {
+            if (op == 17 && !nums.empty() && nums.back() > 0) {
+                charStringsRel = static_cast<uint32_t>(nums.back());
+            } else if (op == 18 && nums.size() >= 2 && nums[1] > 0 && nums[0] > 0) {
+                privateSize = static_cast<uint32_t>(nums[0]);
+                privateRel = static_cast<uint32_t>(nums[1]);
+            }
+        });
+
+    if (charStringsRel == 0 || cffBase + charStringsRel >= cffEnd) {
+        return false;
+    }
+
+    std::vector<uint32_t> csOffs;
+    std::vector<uint32_t> csLens;
+    size_t csEnd = 0;
+    if (!readCffIndex(_data, cffBase + charStringsRel, cffEnd, csEnd, &csOffs, &csLens) ||
+        csOffs.empty()) {
+        return false;
+    }
+    _cffCharStrings.reserve(csOffs.size());
+    for (size_t i = 0; i < csOffs.size(); i++) {
+        _cffCharStrings.push_back(ByteRange{csOffs[i], csLens[i]});
+    }
+
+    if (privateRel != 0 && privateSize > 0 && cffBase + privateRel + privateSize <= cffEnd) {
+        uint32_t localSubrRel = 0;
+        parseDict(
+            cffBase + privateRel,
+            cffBase + privateRel + privateSize,
+            [&](uint16_t op, const std::vector<int32_t>& nums) {
+                if (op == 19 && !nums.empty() && nums.back() > 0) {
+                    localSubrRel = static_cast<uint32_t>(nums.back());
+                }
+            });
+        if (localSubrRel != 0 && cffBase + privateRel + localSubrRel < cffEnd) {
+            std::vector<uint32_t> lsubOffs;
+            std::vector<uint32_t> lsubLens;
+            size_t lsEnd = 0;
+            if (readCffIndex(
+                    _data,
+                    cffBase + privateRel + localSubrRel,
+                    cffEnd,
+                    lsEnd,
+                    &lsubOffs,
+                    &lsubLens)) {
+                _cffLocalSubrs.reserve(lsubOffs.size());
+                for (size_t i = 0; i < lsubOffs.size(); i++) {
+                    _cffLocalSubrs.push_back(ByteRange{lsubOffs[i], lsubLens[i]});
+                }
+            }
+        }
+    }
+    return true;
+}
+
+void TrueTypeFont::appendCffGlyphSegments(
+    uint32_t glyphIndex,
+    float m00,
+    float m01,
+    float m10,
+    float m11,
+    float dx,
+    float dy,
+    std::vector<LineSegment>& outSegments) const {
+    if (glyphIndex >= _cffCharStrings.size()) {
+        return;
+    }
+    const ByteRange rootRange = _cffCharStrings[glyphIndex];
+    if (rootRange.length == 0 ||
+        static_cast<size_t>(rootRange.offset) + rootRange.length > _data.size()) {
+        return;
+    }
+
+    std::vector<float> stack;
+    std::vector<Vec2> poly;
+    Vec2 cur(0.0f, 0.0f);
+    bool hasMove = false;
+    bool checkedWidth = false;
+    size_t stemCount = 0;
+    bool finished = false;
+
+    auto toScreen = [&](const Vec2& p) {
+        const Vec2 tr = transformFontPoint(p.x, p.y, m00, m01, m10, m11, dx, dy);
+        return Vec2(tr.x, -tr.y);
+    };
+
+    auto flushPoly = [&]() {
+        if (poly.size() >= 2) {
+            const Vec2 firstPt = toScreen(poly.front());
+            Vec2 prevPt = firstPt;
+            for (size_t i = 1; i < poly.size(); i++) {
+                const Vec2 nextPt = toScreen(poly[i]);
+                if (prevPt.y != nextPt.y) {
+                    outSegments.push_back(LineSegment{prevPt, nextPt});
+                }
+                prevPt = nextPt;
+            }
+            if (prevPt.y != firstPt.y) {
+                outSegments.push_back(LineSegment{prevPt, firstPt});
+            }
+        }
+        poly.clear();
+    };
+
+    auto moveTo = [&](float ddx, float ddy) {
+        flushPoly();
+        cur.x += ddx;
+        cur.y += ddy;
+        hasMove = true;
+        poly.push_back(cur);
+    };
+
+    auto lineTo = [&](float ddx, float ddy) {
+        cur.x += ddx;
+        cur.y += ddy;
+        poly.push_back(cur);
+    };
+
+    auto curveTo = [&](float dx1, float dy1, float dx2, float dy2, float dx3, float dy3) {
+        const Vec2 p0 = cur;
+        const Vec2 p1(p0.x + dx1, p0.y + dy1);
+        const Vec2 p2(p1.x + dx2, p1.y + dy2);
+        const Vec2 p3(p2.x + dx3, p2.y + dy3);
+        std::vector<Vec2> flat;
+        flattenCubicBezier(p0, p1, p2, p3, flat);
+        for (const Vec2& pt : flat) {
+            poly.push_back(pt);
+        }
+        cur = p3;
+    };
+
+    auto stripWidthIfOdd = [&](bool oddMeansWidth) {
+        if (!checkedWidth) {
+            checkedWidth = true;
+            if ((stack.size() % 2u == 1u) == oddMeansWidth && !stack.empty()) {
+                stack.erase(stack.begin());
+            }
+        }
+    };
+
+    auto runStream = [&](auto& self, const ByteRange& range, int depth) -> void {
+        if (depth > kMaxCompositeDepth || finished ||
+            static_cast<size_t>(range.offset) + range.length > _data.size()) {
+            return;
+        }
+        size_t pos = range.offset;
+        const size_t end = pos + range.length;
+        while (pos < end && !finished) {
+            const uint8_t b0 = _data[pos++];
+            if (b0 == 28 && pos + 2 <= end) {
+                stack.push_back(static_cast<float>(readS16(_data, pos)));
+                pos += 2;
+            } else if (b0 == 255 && pos + 4 <= end) {
+                stack.push_back(static_cast<float>(static_cast<int32_t>(readU32(_data, pos))) / 65536.0f);
+                pos += 4;
+            } else if (b0 >= 32 && b0 <= 246) {
+                stack.push_back(static_cast<float>(static_cast<int32_t>(b0) - 139));
+            } else if (b0 >= 247 && b0 <= 250 && pos < end) {
+                const uint8_t b1 = _data[pos++];
+                stack.push_back(static_cast<float>((static_cast<int32_t>(b0) - 247) * 256 + b1 + 108));
+            } else if (b0 >= 251 && b0 <= 254 && pos < end) {
+                const uint8_t b1 = _data[pos++];
+                stack.push_back(static_cast<float>(-(static_cast<int32_t>(b0) - 251) * 256 - b1 - 108));
+            } else if (b0 == 12 && pos < end) {
+                const uint8_t op2 = _data[pos++];
+                if (op2 == 34 && stack.size() >= 7) {
+                    curveTo(stack[0], 0.0f, stack[1], stack[2], stack[3], 0.0f);
+                    curveTo(stack[4], 0.0f, stack[5], -stack[2], stack[6], 0.0f);
+                } else if (op2 == 35 && stack.size() >= 12) {
+                    curveTo(stack[0], stack[1], stack[2], stack[3], stack[4], stack[5]);
+                    curveTo(stack[6], stack[7], stack[8], stack[9], stack[10], stack[11]);
+                } else if (op2 == 36 && stack.size() >= 9) {
+                    const float dy1 = stack[1];
+                    const float dy2 = stack[3];
+                    curveTo(stack[0], dy1, stack[2], dy2, stack[4], 0.0f);
+                    curveTo(stack[5], 0.0f, stack[6], stack[7], stack[8], -(dy1 + dy2 + stack[7]));
+                } else if (op2 == 37 && stack.size() >= 11) {
+                    curveTo(stack[0], stack[1], stack[2], stack[3], stack[4], stack[5]);
+                    const float sx = stack[0] + stack[2] + stack[4] + stack[6] + stack[8];
+                    const float sy = stack[1] + stack[3] + stack[5] + stack[7] + stack[9];
+                    const bool horiz = std::fabs(sx) > std::fabs(sy);
+                    curveTo(
+                        stack[6],
+                        stack[7],
+                        stack[8],
+                        stack[9],
+                        horiz ? stack[10] : -sx,
+                        horiz ? -sy : stack[10]);
+                }
+                stack.clear();
+            } else if (b0 == 1 || b0 == 3 || b0 == 18 || b0 == 23) {
+                stripWidthIfOdd(true);
+                stemCount += stack.size() / 2u;
+                stack.clear();
+            } else if (b0 == 19 || b0 == 20) {
+                stripWidthIfOdd(true);
+                stemCount += stack.size() / 2u;
+                stack.clear();
+                const size_t maskBytes = (stemCount + 7u) / 8u;
+                pos = std::min(end, pos + maskBytes);
+            } else if (b0 == 21) {
+                stripWidthIfOdd(true);
+                if (stack.size() >= 2) {
+                    moveTo(stack[0], stack[1]);
+                }
+                stack.clear();
+            } else if (b0 == 22 || b0 == 4) {
+                stripWidthIfOdd(false);
+                if (!stack.empty()) {
+                    moveTo(b0 == 22 ? stack[0] : 0.0f, b0 == 4 ? stack[0] : 0.0f);
+                }
+                stack.clear();
+            } else if (b0 == 5) {
+                for (size_t i = 0; i + 1 < stack.size(); i += 2) {
+                    lineTo(stack[i], stack[i + 1]);
+                }
+                stack.clear();
+            } else if (b0 == 6 || b0 == 7) {
+                bool horiz = (b0 == 6);
+                for (float v : stack) {
+                    lineTo(horiz ? v : 0.0f, horiz ? 0.0f : v);
+                    horiz = !horiz;
+                }
+                stack.clear();
+            } else if (b0 == 8) {
+                for (size_t i = 0; i + 5 < stack.size(); i += 6) {
+                    curveTo(stack[i], stack[i + 1], stack[i + 2], stack[i + 3], stack[i + 4], stack[i + 5]);
+                }
+                stack.clear();
+            } else if (b0 == 24) {
+                size_t i = 0;
+                for (; i + 7 < stack.size(); i += 6) {
+                    curveTo(stack[i], stack[i + 1], stack[i + 2], stack[i + 3], stack[i + 4], stack[i + 5]);
+                }
+                if (i + 1 < stack.size()) {
+                    lineTo(stack[i], stack[i + 1]);
+                }
+                stack.clear();
+            } else if (b0 == 25) {
+                size_t i = 0;
+                for (; i + 7 < stack.size(); i += 2) {
+                    lineTo(stack[i], stack[i + 1]);
+                }
+                if (i + 5 < stack.size()) {
+                    curveTo(stack[i], stack[i + 1], stack[i + 2], stack[i + 3], stack[i + 4], stack[i + 5]);
+                }
+                stack.clear();
+            } else if (b0 == 26 || b0 == 27) {
+                const bool vertical = (b0 == 26);
+                size_t i = 0;
+                float firstOrtho = 0.0f;
+                if (stack.size() % 4u == 1u) {
+                    firstOrtho = stack[i++];
+                }
+                bool usedFirst = false;
+                for (; i + 3 < stack.size(); i += 4) {
+                    if (vertical) {
+                        const float dx1 = !usedFirst ? firstOrtho : 0.0f;
+                        usedFirst = true;
+                        curveTo(dx1, stack[i], stack[i + 1], stack[i + 2], 0.0f, stack[i + 3]);
+                    } else {
+                        const float dy1 = !usedFirst ? firstOrtho : 0.0f;
+                        usedFirst = true;
+                        curveTo(stack[i], dy1, stack[i + 1], stack[i + 2], stack[i + 3], 0.0f);
+                    }
+                }
+                stack.clear();
+            } else if (b0 == 30 || b0 == 31) {
+                bool startVert = (b0 == 30);
+                size_t i = 0;
+                while (i + 3 < stack.size()) {
+                    const bool isLastExtra = (stack.size() - i == 5);
+                    const float extra = isLastExtra ? stack[i + 4] : 0.0f;
+                    if (startVert) {
+                        curveTo(0.0f, stack[i], stack[i + 1], stack[i + 2], stack[i + 3], extra);
+                    } else {
+                        curveTo(stack[i], 0.0f, stack[i + 1], stack[i + 2], extra, stack[i + 3]);
+                    }
+                    i += isLastExtra ? 5u : 4u;
+                    startVert = !startVert;
+                }
+                stack.clear();
+            } else if (b0 == 10 && !stack.empty()) {
+                const int idx = static_cast<int>(stack.back()) + cffSubrBias(_cffLocalSubrs.size());
+                stack.pop_back();
+                if (idx >= 0 && static_cast<size_t>(idx) < _cffLocalSubrs.size()) {
+                    self(self, _cffLocalSubrs[static_cast<size_t>(idx)], depth + 1);
+                }
+            } else if (b0 == 29 && !stack.empty()) {
+                const int idx = static_cast<int>(stack.back()) + cffSubrBias(_cffGlobalSubrs.size());
+                stack.pop_back();
+                if (idx >= 0 && static_cast<size_t>(idx) < _cffGlobalSubrs.size()) {
+                    self(self, _cffGlobalSubrs[static_cast<size_t>(idx)], depth + 1);
+                }
+            } else if (b0 == 11) {
+                return;
+            } else if (b0 == 14) {
+                finished = true;
+                stack.clear();
+            } else {
+                stack.clear();
+            }
+        }
+    };
+
+    runStream(runStream, rootRange, 0);
+    if (hasMove) {
+        flushPoly();
+    }
+}
+
+bool TrueTypeFont::queryColorLayers(
+    uint32_t glyphIndex,
+    std::vector<ColorGlyphLayer>& outLayers) const {
+    outLayers.clear();
+    if (!_isValid || _colrOffset == 0 || _colrLength < 14 ||
+        _cpalOffset == 0 || _cpalLength < 12) {
+        return false;
+    }
+    const size_t colrBase = static_cast<size_t>(_colrOffset);
+    const size_t colrEnd = colrBase + static_cast<size_t>(_colrLength);
+    const size_t cpalBase = static_cast<size_t>(_cpalOffset);
+    const size_t cpalEnd = cpalBase + static_cast<size_t>(_cpalLength);
+    if (colrEnd > _data.size() || cpalEnd > _data.size()) {
+        return false;
+    }
+
+    const uint16_t colrVersion = readU16(_data, colrBase);
+    const uint16_t numBaseGlyphs = readU16(_data, colrBase + 2);
+    const uint32_t baseGlyphOff = readU32(_data, colrBase + 4);
+    const uint32_t layerOff = readU32(_data, colrBase + 8);
+    const uint16_t numLayers = readU16(_data, colrBase + 12);
+    if (colrVersion != 0 || numBaseGlyphs == 0 || numLayers == 0) {
+        return false;
+    }
+
+    const size_t baseTable = colrBase + static_cast<size_t>(baseGlyphOff);
+    const size_t layerTable = colrBase + static_cast<size_t>(layerOff);
+    if (baseTable + static_cast<size_t>(numBaseGlyphs) * 6u > colrEnd ||
+        layerTable + static_cast<size_t>(numLayers) * 4u > colrEnd) {
+        return false;
+    }
+
+    const uint16_t numPaletteEntries = readU16(_data, cpalBase + 2);
+    const uint16_t numPalettes = readU16(_data, cpalBase + 4);
+    const uint16_t numColorRecords = readU16(_data, cpalBase + 6);
+    const uint32_t colorRecordsOff = readU32(_data, cpalBase + 8);
+    const size_t paletteTable = cpalBase + static_cast<size_t>(colorRecordsOff);
+    if (numPaletteEntries == 0 || numPalettes == 0 ||
+        paletteTable + static_cast<size_t>(numColorRecords) * 4u > cpalEnd) {
+        return false;
+    }
+    const uint16_t paletteZeroIndex = readU16(_data, cpalBase + 12);
+
+    uint16_t lo = 0;
+    uint16_t hi = numBaseGlyphs;
+    uint16_t firstLayer = 0;
+    uint16_t layerCount = 0;
+    bool found = false;
+    while (lo < hi) {
+        const uint16_t mid = static_cast<uint16_t>(lo + (hi - lo) / 2u);
+        const size_t rec = baseTable + static_cast<size_t>(mid) * 6u;
+        const uint16_t gid = readU16(_data, rec);
+        if (gid == glyphIndex) {
+            firstLayer = readU16(_data, rec + 2);
+            layerCount = readU16(_data, rec + 4);
+            found = true;
+            break;
+        }
+        if (gid < glyphIndex) {
+            lo = static_cast<uint16_t>(mid + 1u);
+        } else {
+            hi = mid;
+        }
+    }
+    if (!found || layerCount == 0 ||
+        static_cast<uint32_t>(firstLayer) + static_cast<uint32_t>(layerCount) > numLayers) {
+        return false;
+    }
+
+    outLayers.reserve(layerCount);
+    for (uint16_t i = 0; i < layerCount; i++) {
+        const size_t lRec = layerTable + static_cast<size_t>(firstLayer + i) * 4u;
+        const uint16_t lGid = readU16(_data, lRec);
+        const uint16_t palIdx = readU16(_data, lRec + 2);
+        uint32_t rgba = 0xFFFFFFFFu;
+        if (palIdx != 0xFFFFu && palIdx < numPaletteEntries) {
+            const uint32_t colorIdx = static_cast<uint32_t>(paletteZeroIndex) + static_cast<uint32_t>(palIdx);
+            if (colorIdx < numColorRecords) {
+                const size_t cOff = paletteTable + static_cast<size_t>(colorIdx) * 4u;
+                const uint32_t b = _data[cOff];
+                const uint32_t g = _data[cOff + 1];
+                const uint32_t r = _data[cOff + 2];
+                const uint32_t a = _data[cOff + 3];
+                rgba = (r << 24) | (g << 16) | (b << 8) | a;
+            }
+        }
+        outLayers.push_back(ColorGlyphLayer{lGid, rgba});
+    }
+    return !outLayers.empty();
 }
 }

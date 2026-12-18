@@ -1,426 +1,95 @@
-# Drawing, Geometry & Typography API Reference
+# Drawing, Media, Icons & Typography
 
-This page documents HoloUI's 2D geometry primitives (`Geometry/*`), low-level vector/SDF drawing pipeline (`Drawing/*`), and built-in TrueType typography engine (`Text/*`).
-
----
-
-## 1. Geometry Primitives (`Geometry/`)
-
-### `holo::Vec2` (`Geometry/Vec2.h`)
-
-```cpp
-struct Vec2 {
-    float x = 0.0f;
-    float y = 0.0f;
-
-    constexpr Vec2() = default;
-    constexpr Vec2(float posX, float posY);
-
-    constexpr Vec2 operator+(const Vec2& other) const;
-    constexpr Vec2 operator-(const Vec2& other) const;
-    constexpr Vec2 operator*(float scalar) const;
-    constexpr bool operator==(const Vec2& other) const;
-    constexpr bool operator!=(const Vec2& other) const;
-};
-```
-
-### `holo::Rect` (`Geometry/Rect.h`)
-
-Top-left origin `(x, y)` with `width` extending right and `height` extending down.
-
-```cpp
-struct Rect {
-    float x = 0.0f;
-    float y = 0.0f;
-    float width = 0.0f;
-    float height = 0.0f;
-
-    constexpr Rect() = default;
-    constexpr Rect(float posX, float posY, float rectWidth, float rectHeight);
-
-    constexpr float right() const;
-    constexpr float bottom() const;
-    constexpr bool isEmpty() const;
-    constexpr bool contains(const Vec2& point) const;
-    constexpr Rect intersect(const Rect& other) const;
-    constexpr bool operator==(const Rect& other) const;
-    constexpr bool operator!=(const Rect& other) const;
-};
-```
-
-- **`isEmpty()`**: Returns `true` when `width <= 0.0f || height <= 0.0f`.
-- **`contains(point)`**: Half-open containment test: `point.x >= x && point.x < right() && point.y >= y && point.y < bottom()`.
-- **`intersect(other)`**: Returns the overlapping rectangle, clamping negative widths or heights to `0.0f`.
-
-### `holo::CornerRadii` (`Geometry/CornerRadii.h`)
-
-```cpp
-struct CornerRadii {
-    float topLeft = 0.0f;
-    float topRight = 0.0f;
-    float bottomRight = 0.0f;
-    float bottomLeft = 0.0f;
-
-    constexpr CornerRadii() = default;
-    constexpr explicit CornerRadii(float uniformRadius);
-    constexpr CornerRadii(
-        float topLeftRadius,
-        float topRightRadius,
-        float bottomRightRadius,
-        float bottomLeftRadius);
-
-    constexpr bool isZero() const;
-    CornerRadii clamped(float width, float height) const;
-};
-```
-
-- **`clamped(width, height)`**: Implements the W3C CSS Backgrounds & Borders corner-overlap proportional reduction rule: if any adjacent pair of radii (`topLeft + topRight`, `bottomLeft + bottomRight`, `topLeft + bottomLeft`, or `topRight + bottomRight`) exceeds the corresponding box dimension, all four radii are scaled down uniformly by `min(1.0f, dimension / sum)` so pill shapes (`radius(9999)`) always form clean semicircular caps without distortion.
-
-### `holo::Transform2D` (`Geometry/Transform2D.h`)
-
-2x3 row-major affine matrix mapping `(x, y)` to `(m00 * x + m01 * y + tx, m10 * x + m11 * y + ty)`:
-
-```cpp
-struct Transform2D {
-    float m00 = 1.0f;
-    float m01 = 0.0f;
-    float m10 = 0.0f;
-    float m11 = 1.0f;
-    float tx = 0.0f;
-    float ty = 0.0f;
-
-    static constexpr Transform2D identity();
-    constexpr bool isIdentity() const;
-    constexpr Vec2 apply(const Vec2& point) const;
-    constexpr Transform2D then(const Transform2D& child) const;
-    static Transform2D fromTRS(
-        const Vec2& pivot,
-        const Vec2& translation,
-        const Vec2& scaleFactors,
-        float rotateDegrees);
-    Rect transformBoundingBox(const Rect& rect) const;
-};
-```
+HoloUI implements its own math primitives, analytical SDF draw list, font parser/rasterizer, image decoders, and SVG path/document engine inside the dependency-free core library.
 
 ---
 
-## 2. Vertices, Commands & `DrawList` (`Drawing/`)
+## 1. Geometry Primitives (`Source/Geometry/`)
 
-If you are writing a custom rendering backend (e.g., Metal or WebGPU) or drawing custom vector HUD overlays alongside HoloUI widgets, `ui.drawList()` exposes the complete GPU-ready frame geometry.
-
-### `holo::PrimitiveMode` & `holo::DrawVertex` (`Drawing/DrawVertex.h`)
-
-Every `DrawVertex` is an 88-byte (`22` floats) tightly packed vertex carrying both screen-space coordinates and local SDF box parameters:
-
-```cpp
-enum class PrimitiveMode : int {
-    TexturedQuad = 0,
-    RoundedSolid = 1,
-    RoundedLinearGradient = 2,
-    RoundedRadialGradient = 3,
-    OuterShadow = 4,
-    InsetShadow = 5
-};
-
-struct DrawVertex {
-    Vec2 position;
-    Vec2 uv;
-    Color primaryColor;
-    Color secondaryColor;
-    Color borderColor;
-    Vec2 localPosition;
-    Vec2 rectHalfSize;
-    CornerRadii cornerRadii;
-    float borderWidth = 0.0f;
-    float shadowSoftness = 0.0f;
-    float mode = 0.0f;
-    float gradientAngleRadians = 0.0f;
-};
-```
-
-| Field | Byte Offset | Format | Purpose |
-| --- | --- | --- | --- |
-| `position` | `0` | `float2` | Transformed 2D screen position in logical viewport pixels (`(0,0)` = top-left). |
-| `uv` | `8` | `float2` | Texture UV coordinates (`[0, 1]`) for `TexturedQuad` (font glyphs and images). |
-| `primaryColor` | `16` | `float4` | Solid fill color, gradient start/center color, shadow color, or texture tint. |
-| `secondaryColor` | `32` | `float4` | Gradient end/edge color. |
-| `borderColor` | `48` | `float4` | Analytical SDF border stroke color. |
-| `localPosition` | `64` | `float2` | Unrotated local offset from shape center in pixels (interpolated linearly across the quad so rotated/scaled SDF shapes stay pixel-accurate). |
-| `rectHalfSize` | `72` | `float2` | `(width * 0.5f, height * 0.5f)` of the SDF box. |
-| `cornerRadii` | `80` | `float4` | Clamped `(topLeft, topRight, bottomRight, bottomLeft)` corner radii. |
-| `borderWidth` | `96` | `float` | Inward SDF border thickness in pixels. |
-| `shadowSoftness` | `100` | `float` | Blur radius in pixels for `OuterShadow` and `InsetShadow`. |
-| `mode` | `104` | `float` | Encoded `PrimitiveMode` (`0.0f` through `5.0f`). |
-| `gradientAngleRadians` | `108` | `float` | Linear gradient angle in radians (`sizeof(DrawVertex) == 112` bytes). |
-
-*(Note: `sizeof(DrawVertex)` is `112` bytes: `2 + 2 + 4 + 4 + 4 + 2 + 2 + 4 + 1 + 1 + 1 + 1 = 28` floats = `112` bytes.)*
-
-### `holo::TextureId` & `holo::DrawCommand` (`Drawing/DrawCommand.h`)
-
-```cpp
-using TextureId = uint64_t;
-inline constexpr TextureId kNoTexture = 0;
-inline constexpr TextureId kFontAtlasTexture = 0xFFFFFFFFFFFFFFFEULL;
-
-enum class DrawCommandKind : uint8_t {
-    Triangles = 0,
-    BackdropBlur = 1,
-    PushLayer = 2,
-    PopLayer = 3
-};
-
-struct DrawCommand {
-    DrawCommandKind kind = DrawCommandKind::Triangles;
-    uint32_t indexOffset = 0;
-    uint32_t indexCount = 0;
-    uint32_t vertexOffset = 0;
-    Rect clipRect;
-    TextureId textureId = kNoTexture;
-    LayerEffectParams effect;
-};
-```
-
-- **`Triangles`**: Draw `indexCount` indexed triangles starting at `indexOffset` (32-bit `uint32_t` indices) with scissor rectangle `clipRect` and bound texture `textureId` (`kNoTexture` binds a `1x1` opaque white texture, `kFontAtlasTexture` binds `Context::fontAtlas()`, and user IDs bind textures created on the backend).
-- **`BackdropBlur`**: Blur the region `effect.bounds` of the current backdrop by `effect.blurRadius` and composite masked by `effect.radii` under `clipRect`.
-- **`PushLayer` / `PopLayer`**: Begin and composite an isolated offscreen filter/opacity layer described by `effect`.
-
-### `holo::ShapeStyle` (`Drawing/ShapeStyle.h`) & `holo::DrawList` (`Drawing/DrawList.h`)
-
-```cpp
-struct ShapeStyle {
-    Brush background = Brush::none();
-    CornerRadii radii;
-    float borderWidth = 0.0f;
-    Color borderColor = Color(0.0f, 0.0f, 0.0f, 0.0f);
-    Shadow outerShadow;
-    Shadow insetShadow;
-    float opacity = 1.0f;
-};
-
-class DrawList {
-public:
-    void clear();
-    void setViewportBounds(const Rect& bounds);
-
-    void pushClipRect(const Rect& clipRect, bool intersectWithCurrent = true);
-    void popClipRect();
-    Rect currentClipRect() const;
-
-    void pushTexture(TextureId textureId);
-    void popTexture();
-    TextureId currentTexture() const;
-
-    void pushTransform(const Transform2D& localTransform);
-    void popTransform();
-    Transform2D currentTransform() const;
-
-    void addFilledRect(const Rect& rect, const Color& color, const CornerRadii& radii = CornerRadii());
-    void addFilledRect(const Rect& rect, const Brush& brush, const CornerRadii& radii = CornerRadii());
-    void addBorderRect(
-        const Rect& rect,
-        float borderWidth,
-        const Color& borderColor,
-        const CornerRadii& radii = CornerRadii());
-    void addShadow(const Rect& rect, const Shadow& shadow, const CornerRadii& radii = CornerRadii());
-    void addStyledBox(const Rect& rect, const ShapeStyle& style);
-    void addBackdropBlur(const Rect& rect, float blurRadius, const CornerRadii& radii = CornerRadii());
-    void pushEffectLayer(const LayerEffectParams& effect);
-    void popEffectLayer();
-
-    void addTexturedRect(
-        const Rect& rect,
-        const Vec2& uvMin,
-        const Vec2& uvMax,
-        const Color& tint,
-        TextureId textureId);
-    void addTextLayout(
-        const TextLayoutResult& layout,
-        const Vec2& origin,
-        const Color& color,
-        const Shadow& textShadow = Shadow());
-    void addTriangle(
-        const DrawVertex& first,
-        const DrawVertex& second,
-        const DrawVertex& third);
-
-    std::span<const DrawVertex> vertices() const;
-    std::span<const uint32_t> indices() const;
-    std::span<const DrawCommand> commands() const;
-    bool isEmpty() const;
-};
-```
-
-- **`addStyledBox(rect, style)`**: High-level composite primitive that emits, in exact CSS paint order:
-  1. `style.outerShadow` (expanded quad padded by `blur * 1.5f + max(0, spread) + 2.0f`)
-  2. `style.background` + `style.borderWidth` / `style.borderColor` (single combined SDF quad!)
-  3. `style.insetShadow` (clipped to the interior rounded contour)
+- **`Vec2`**: `x`, `y`, arithmetic operators, dot/length helpers.
+- **`Rect`**: `x`, `y`, `width`, `height`, `right()`, `bottom()`, `isEmpty()`, `contains(Vec2)`, `intersect(Rect)`.
+- **`CornerRadii`**: `topLeft`, `topRight`, `bottomRight`, `bottomLeft`.
+- **`Transform2D`**: 2D affine matrix (`m00..m11`, `tx`, `ty`), `then(...)`, `transformPoint(...)`, `transformBoundingBox(...)`.
 
 ---
 
-## 3. Typography & TrueType Engine (`Text/`)
+## 2. Color, Brush, Shadow & ImageLoader
 
-HoloUI contains its own self-contained TrueType (`.ttf`) parser, contour flattener, analytical scanline/supersampled coverage rasterizer, dynamic shelf-packing RGBA8 font atlas, and multi-line UTF-8 text layout engine—requiring zero external libraries such as FreeType.
+### `Color` (`Drawing/Color.h`)
+Stores normalized linear-ish `float` RGBA (`r`, `g`, `b`, `a`):
+- `Color::fromHex("#rrggbb")` / `"#rrggbbaa"`
+- `rgb(r, g, b)` / `rgba(r, g, b, a)` (`0..255` RGB, `0..1` A)
+- `hsl(hDeg, sPct, lPct, a = 1.0f)`
+- `oklch(l, c, hDeg, a = 1.0f)`
+- `colorMix(a, b, factor = 0.5f)`
+- `.withOpacity(factor)`, `.withAlpha(alpha)`, `.toRgba8()`
 
-### `holo::Utf8` (`Text/Utf8.h`)
+### `Brush` (`Drawing/Brush.h`)
+Supports solid fills and up to 4-stop GPU gradients (`LinearGradient`, `RadialGradient`, `ConicGradient`), plus repeating variants:
+- `Brush::solid(...)`, `Brush::linear(...)`, `Brush::radial(...)`, `Brush::conic(...)`
+- Helper constructors: `linearGradient(...)`, `radialGradient(...)`, `conicGradient(...)`, `repeatingLinearGradient(...)`, `repeatingRadialGradient(...)`
 
+### `ImageLoader` (`Drawing/ImageLoader.h`)
+Zero-dependency image decoder for **PNG, JPEG, BMP, and TGA**:
 ```cpp
-struct Utf8 {
-    static uint32_t decodeNext(std::string_view text, size_t& cursor);
-};
+holo::DecodedImage img = holo::ImageLoader::loadFromFile("assets/hero.png");
+if (img.isValid()) {
+    // img.width, img.height, img.pixelsRgba8
+}
 ```
+When using `Context` with a connected backend (or custom `TextureCallbacks`), call `ui.loadImageTexture(path)` or `ui.loadImageTextureFromMemory(key, bytes)` (cached automatically by path/key).
 
-Decodes the next Unicode codepoint (`U+0000`..`U+10FFFF`) from `text[cursor]` and advances `cursor`. Malformed byte sequences safely emit `U+FFFD` (replacement character) and advance by 1 byte without out-of-bounds reads.
+---
 
-### `holo::TrueTypeFont` & `holo::RasterizedGlyph` (`Text/TrueTypeFont.h`)
+## 3. SDF `DrawList`, `DrawVertex` & `DrawCommand`
 
+Every UI primitive lowers into indexed triangles inside `ui.drawList()`:
+
+### `DrawVertex` (`Drawing/DrawVertex.h`) & `PrimitiveMode`
+Each quad emits 4 `DrawVertex` entries carrying geometry and analytical SDF parameters evaluated per-pixel by `UI.hlsl`:
+- `TexturedQuad` (`0`) — glyph atlas quads & user RGBA textures
+- `RoundedSolid` (`1`) — rounded rect / squircle / circle with per-side border widths & styles
+- `RoundedLinearGradient` (`2`) — multi-stop directional gradient
+- `RoundedRadialGradient` (`3`) — multi-stop radial gradient
+- `OuterShadow` (`4`) — smooth box-shadow falloff
+- `InsetShadow` (`5`) — inner box shadow clipped inside shape
+- `RoundedConicGradient` (`6`) — angular conic gradient
+
+### `DrawCommand` & `LayerEffectParams` (`Drawing/DrawCommand.h`)
+Commands batch consecutive primitives sharing clip rect & texture ID:
+- `Triangles` (`indexOffset`, `indexCount`, `clipRect`, `textureId`)
+- `BackdropBlur` (requests blur of underlying scene/UI inside `effect.bounds`)
+- `PushLayer` / `PopLayer` (offscreen subtree isolation when `opacity < 1` on groups or CSS filters/masks/blend modes are set)
+
+---
+
+## 4. Typography, Custom Fonts & `FontAtlas`
+
+HoloUI parses TrueType/OpenType (`TTF`, `TTC`, `CFF`, and `COLR`/`CPAL` color emoji/icon glyphs) natively without FreeType or HarfBuzz.
+
+### Loading Fonts on `Context`
 ```cpp
-struct RasterizedGlyph {
-    int width = 0;
-    int height = 0;
-    float offsetX = 0.0f;
-    float offsetY = 0.0f;
-    float advanceX = 0.0f;
-    std::vector<uint8_t> coverage;
-};
+ui.loadSystemDefaultFont(); // Loads Segoe UI / SFNS / Noto/DejaVu depending on OS
 
-class TrueTypeFont {
-public:
-    bool loadFromMemory(std::span<const uint8_t> data);
-    bool loadFromFile(std::string_view filePath);
-    bool isValid() const;
-
-    float scaleForPixelHeight(float pixelHeight) const;
-    float ascent(float scale) const;
-    float descent(float scale) const;
-    float lineGap(float scale) const;
-
-    uint32_t findGlyphIndex(uint32_t codepoint) const;
-    float glyphAdvance(uint32_t glyphIndex, float scale) const;
-    float kerningAdvance(uint32_t leftGlyph, uint32_t rightGlyph, float scale) const;
-
-    RasterizedGlyph rasterizeGlyph(
-        uint32_t glyphIndex,
-        float scale,
-        float emboldenPixels = 0.0f) const;
-};
+// Custom font family & weights:
+ui.loadFontFromFile("Inter", "assets/Inter-Regular.ttf", 400, false);
+ui.loadFontFromFile("Inter", "assets/Inter-Bold.ttf", 700, false);
+ui.loadFontFromMemory("Icons", embeddedFontBytes, 400, false);
+ui.setDefaultFont("Inter");
+ui.addFallbackFont("SystemSymbol");
 ```
+Free functions `holo::loadFont(...)`, `holo::loadFontFromMemory(...)`, `holo::setDefaultFont(...)`, `holo::addFallbackFont(...)`, `holo::loadSystemDefaultFont()` operate on the current `Context`.
 
-Supports `cmap` formats 4 and 12 (full Unicode BMP + astral planes), simple and compound glyphs (`glyf` with affine component matrices), `hmtx` horizontal metrics, `kern` pair tables, and synthetic subpixel emboldening for `fontWeight > 400`.
+### `FontAtlas`, `TextShaper` & `TextLayout`
+- `FontAtlas` dynamically shelf-packs rasterized glyph bitmaps into an `R8` atlas (and tracks `_revision` monotonically so backends only re-upload textures when new glyphs appear; any UV rescaling on atlas resize is handled automatically during `TextLayout::build` and `buildRich`).
+- `OpenTypeLayout` & `TextShaper` provide zero-dependency C++20 complex text shaping: OpenType `GSUB` (`isol`/`init`/`medi`/`fina`/`liga`/`clig`/`rlig`/`calt`), `GPOS` (`kern`, `mark`, `mkmk`), `GDEF` mark skipping, UAX #9 BiDi level resolution & line reordering with paired character mirroring, Arabic contextual joining (with Unicode Presentation Forms B fallback), and Devanagari pre-base matra reordering. Controlled via `.ligatures(bool)` and `.kerning(bool)` (default `true`).
+- `TextLayout::build(...)` & `TextLayout::buildRich(...)` support wrapping, `Nowrap`/`Pre`/`PreWrap`, ellipsis truncation, `lineClamp`, `textBalance`, tabular digits, gradient fills, underlines/strikethroughs, and hit bounding boxes for inline `textLink` spans.
+- `TextLayoutCache` caches shaped text layouts keyed by text + style + max width across frames.
 
-### `holo::FontAtlas`, `holo::FontMetrics` & `holo::AtlasGlyph` (`Text/FontAtlas.h`)
+---
 
-```cpp
-struct FontMetrics {
-    float ascent = 0.0f;
-    float descent = 0.0f;
-    float lineGap = 0.0f;
-    float lineHeight = 0.0f;
-};
+## 5. Built-in Vector Icons & SVG Engine (`Source/Icons/`)
 
-struct AtlasGlyph {
-    uint32_t glyphIndex = 0;
-    Vec2 uvMin;
-    Vec2 uvMax;
-    Vec2 size;
-    Vec2 bearing;
-    float advanceX = 0.0f;
-    bool hasGeometry = false;
-};
-
-class FontAtlas {
-public:
-    FontAtlas();
-
-    bool addFontFromMemory(std::string_view familyName, std::span<const uint8_t> ttfBytes);
-    bool addFontFromFile(std::string_view familyName, std::string_view filePath);
-    bool hasFont(std::string_view familyName) const;
-
-    FontMetrics metrics(std::string_view familyName, float fontSize) const;
-    const AtlasGlyph& queryGlyph(
-        std::string_view familyName,
-        uint32_t codepoint,
-        float fontSize,
-        int fontWeight);
-    float kerning(
-        std::string_view familyName,
-        uint32_t leftGlyphIndex,
-        uint32_t rightGlyphIndex,
-        float fontSize) const;
-
-    int atlasWidth() const;
-    int atlasHeight() const;
-    std::span<const uint8_t> pixelsRgba8() const;
-    uint64_t revision() const;
-};
-```
-
-- Starts at `512 x 512` RGBA8 (`R = G = B = 255, A = coverage`) and automatically doubles dimensions while recalculating all cached glyph UVs whenever new glyphs exceed remaining shelf capacity.
-- Increments `revision()` whenever a new glyph is rasterized or the atlas resizes; graphics backends compare `revision()` against `_uploadedAtlasRevision` so GPU texture uploads occur **only** on frames where unseen glyphs were added.
-
-### `holo::TextStyle` (`Text/TextStyle.h`) & `holo::TextLayout` (`Text/TextLayout.h`)
-
-```cpp
-enum class TextAlign : uint8_t {
-    Left = 0,
-    Center = 1,
-    Right = 2
-};
-
-struct TextStyle {
-    std::string fontFamily = "default";
-    float fontSize = 16.0f;
-    int fontWeight = 400;
-    float lineHeightMultiplier = 1.4f;
-    float letterSpacing = 0.0f;
-    TextAlign align = TextAlign::Left;
-    Color color = Color(1.0f, 1.0f, 1.0f, 1.0f);
-    Shadow textShadow;
-    bool wrap = true;
-    bool ellipsis = false;
-    int lineClamp = 0;
-    bool balance = false;
-    TextDecoration decoration = TextDecoration::None;
-    float underlineOffset = 2.0f;
-    float decorationThickness = 1.0f;
-    TextTransform transform = TextTransform::None;
-    WhiteSpace whiteSpace = WhiteSpace::Normal;
-    bool tabularNums = false;
-    Brush gradientFill = Brush::none();
-};
-
-struct TextLineSpan {
-    float minX = 0.0f;
-    float maxX = 0.0f;
-    float baselineY = 0.0f;
-};
-
-struct PositionedGlyph {
-    uint32_t codepoint = 0;
-    Rect quad;
-    Vec2 uvMin;
-    Vec2 uvMax;
-    int lineIndex = 0;
-    bool hasGeometry = false;
-};
-
-struct TextLayoutResult {
-    std::vector<PositionedGlyph> glyphs;
-    std::vector<TextLineSpan> lines;
-    Vec2 measuredSize;
-    int lineCount = 0;
-    bool wasTruncated = false;
-};
-
-class TextLayout {
-public:
-    static TextLayoutResult build(
-        FontAtlas& atlas,
-        std::string_view utf8Text,
-        const TextStyle& style,
-        float maxWidth = 0.0f);
-};
-```
-
-- **Word & Character Fallback Wrapping**: When `style.wrap == true` and `maxWidth > 0.0f`, breaks lines at whitespace boundaries, falling back to mid-word character breaking if a single unbroken token exceeds `maxWidth`.
-- **Balanced Wrapping (`style.balance == true`)**: Binary-searches the minimal wrap width that preserves the optimal `lineCount`, evening out ragged multi-line titles (`text-wrap: balance`).
-- **Truncation (`style.ellipsis` & `style.lineClamp`)**: When `lineClamp > 0` or `wrap == false` with `ellipsis == true`, trims overflowing glyphs on the final allowed line so `"..."` fits strictly within `maxWidth` and sets `wasTruncated = true`.
+- **`IconKind`** (`Icons/Icon.h`): 45+ crisp built-in icons (`Close`, `Minimize`, `Maximize`, `Restore`, `Check`, `Chevron*`, `Arrow*`, `Search`, `Settings`, `Eye`, `EyeOff`, `Plus`, `Minus`, `Trash`, `Copy`, `Edit`, `Info`, `Warning`, `Error`, `Success`, `Menu`, `Folder`, `File`, `Lock`, `Unlock`, `Sun`, `Moon`, `Refresh`, `Download`, `Upload`, `Filter`, `SortAsc`, `SortDesc`, `User`, `Bell`, `Home`, `Terminal`, `Sliders`, `GripVertical`, `Command`).
+- **`SvgPath`**: Direct parser/tessellator for SVG path strings (`M`, `L`, `H`, `V`, `C`, `Q`, `A`, `Z`).
+- **`SvgDocument`**: Lightweight XML `<svg>` document parser supporting `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polygon>`, `<polyline>`, `<path>`, transforms, `viewBox`, and `fill`/`stroke` attributes.

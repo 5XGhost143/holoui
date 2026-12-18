@@ -1,8 +1,12 @@
+#include "Core/Context.h"
 #include "Text/EmbeddedFont.h"
 #include "Text/FontAtlas.h"
+#include "Text/OpenTypeLayout.h"
 #include "Text/TextLayout.h"
+#include "Text/TextShaper.h"
 #include "Text/TrueTypeFont.h"
 #include "Text/Utf8.h"
+#include "Widgets/Widgets.h"
 #include "TestRegistry.h"
 
 #include <cmath>
@@ -289,4 +293,553 @@ HOLO_TEST(Build_WhenTransformWhiteSpaceTabularAndUnderlineConfigured_FormatsLine
     HOLO_EXPECT(result.lineCount == 1);
     HOLO_EXPECT(!result.lines.empty());
     HOLO_EXPECT(result.glyphs.front().codepoint == 'I');
+}
+
+HOLO_TEST(FontAtlas_WhenMultiWeightItalicDefaultAndFallbackUsed_ResolvesAndRasterizes) {
+    holo::Context ui;
+    const auto bytes = holo::EmbeddedFont::defaultTrueTypeBytes();
+    HOLO_EXPECT(holo::loadFontFromMemory("Brand", bytes, 400, false));
+    HOLO_EXPECT(holo::loadFontFromMemory("Brand", bytes, 700, false));
+    HOLO_EXPECT(holo::loadFontFromMemory("Brand", bytes, 400, true));
+    HOLO_EXPECT(holo::setDefaultFont("Brand"));
+    HOLO_EXPECT(holo::addFallbackFont("fallback"));
+
+    const uint32_t regSlot = ui.fontAtlas().findFontSlot("Brand", 400, false);
+    const uint32_t boldSlot = ui.fontAtlas().findFontSlot("Brand", 700, false);
+    const uint32_t italicSlot = ui.fontAtlas().findFontSlot("Brand", 400, true);
+    HOLO_EXPECT(regSlot != boldSlot);
+    HOLO_EXPECT(regSlot != italicSlot);
+    HOLO_EXPECT(ui.fontAtlas().findFontSlot("default", 700, false) == boldSlot);
+
+    ui.beginFrame(600.0f, 300.0f, 0.0f, 0.0f, false);
+    holo::text("Styled", holo::style().font("Brand").fontStyle(holo::Italic).fontWeight(700));
+    ui.endFrame();
+    HOLO_EXPECT(ui.drawList().vertices().size() >= 24u);
+}
+
+HOLO_TEST(TrueTypeFont_WhenMinimalOpenTypeCffProvided_ParsesAndRasterizesGlyph) {
+    std::vector<uint8_t> otf;
+    auto pushU16 = [&](uint16_t v) {
+        otf.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+        otf.push_back(static_cast<uint8_t>(v & 0xFFu));
+    };
+    auto pushU32 = [&](uint32_t v) {
+        otf.push_back(static_cast<uint8_t>((v >> 24u) & 0xFFu));
+        otf.push_back(static_cast<uint8_t>((v >> 16u) & 0xFFu));
+        otf.push_back(static_cast<uint8_t>((v >> 8u) & 0xFFu));
+        otf.push_back(static_cast<uint8_t>(v & 0xFFu));
+    };
+    auto pushZeroes = [&](size_t n) {
+        otf.resize(otf.size() + n, 0u);
+    };
+
+    const uint32_t numTables = 6u;
+    pushU32(0x4F54544Fu);
+    pushU16(static_cast<uint16_t>(numTables));
+    pushU16(64u);
+    pushU16(2u);
+    pushU16(32u);
+    const size_t dirStart = otf.size();
+    pushZeroes(numTables * 16u);
+
+    auto writeDirEntry = [&](size_t idx, const char* tag, uint32_t offset, uint32_t len) {
+        const size_t p = dirStart + idx * 16u;
+        for (int i = 0; i < 4; i++) {
+            otf[p + i] = static_cast<uint8_t>(tag[i]);
+        }
+        otf[p + 8] = static_cast<uint8_t>((offset >> 24u) & 0xFFu);
+        otf[p + 9] = static_cast<uint8_t>((offset >> 16u) & 0xFFu);
+        otf[p + 10] = static_cast<uint8_t>((offset >> 8u) & 0xFFu);
+        otf[p + 11] = static_cast<uint8_t>(offset & 0xFFu);
+        otf[p + 12] = static_cast<uint8_t>((len >> 24u) & 0xFFu);
+        otf[p + 13] = static_cast<uint8_t>((len >> 16u) & 0xFFu);
+        otf[p + 14] = static_cast<uint8_t>((len >> 8u) & 0xFFu);
+        otf[p + 15] = static_cast<uint8_t>(len & 0xFFu);
+    };
+
+    const uint32_t cffOff = static_cast<uint32_t>(otf.size());
+    std::vector<uint8_t> cs0 = {14};
+    std::vector<uint8_t> cs1;
+    auto pushCffInt = [&](std::vector<uint8_t>& out, int32_t val) {
+        out.push_back(28u);
+        out.push_back(static_cast<uint8_t>((val >> 8u) & 0xFFu));
+        out.push_back(static_cast<uint8_t>(val & 0xFFu));
+    };
+    pushCffInt(cs1, 100);
+    pushCffInt(cs1, 0);
+    cs1.push_back(21u);
+    pushCffInt(cs1, 400);
+    pushCffInt(cs1, 0);
+    pushCffInt(cs1, -200);
+    pushCffInt(cs1, 600);
+    cs1.push_back(5u);
+    cs1.push_back(14u);
+
+    otf.push_back(1u);
+    otf.push_back(0u);
+    otf.push_back(4u);
+    otf.push_back(1u);
+    pushU16(1u);
+    otf.push_back(1u);
+    otf.push_back(1u);
+    otf.push_back(2u);
+    otf.push_back('F');
+
+    std::vector<uint8_t> topDict;
+    const uint32_t topDictPosRel = static_cast<uint32_t>(otf.size() - cffOff);
+    pushZeroes(11u);
+    pushU16(0u);
+    pushU16(0u);
+    const uint32_t csOffRel = static_cast<uint32_t>(otf.size() - cffOff);
+    topDict.push_back(29u);
+    topDict.push_back(static_cast<uint8_t>((csOffRel >> 24u) & 0xFFu));
+    topDict.push_back(static_cast<uint8_t>((csOffRel >> 16u) & 0xFFu));
+    topDict.push_back(static_cast<uint8_t>((csOffRel >> 8u) & 0xFFu));
+    topDict.push_back(static_cast<uint8_t>(csOffRel & 0xFFu));
+    topDict.push_back(17u);
+    const size_t tdIdx = cffOff + topDictPosRel;
+    otf[tdIdx] = 0u;
+    otf[tdIdx + 1] = 1u;
+    otf[tdIdx + 2] = 1u;
+    otf[tdIdx + 3] = 1u;
+    otf[tdIdx + 4] = static_cast<uint8_t>(1u + topDict.size());
+    for (size_t i = 0; i < 6 && i < topDict.size(); i++) {
+        otf[tdIdx + 5 + i] = topDict[i];
+    }
+    pushU16(2u);
+    otf.push_back(1u);
+    otf.push_back(1u);
+    otf.push_back(static_cast<uint8_t>(1u + cs0.size()));
+    otf.push_back(static_cast<uint8_t>(1u + cs0.size() + cs1.size()));
+    otf.insert(otf.end(), cs0.begin(), cs0.end());
+    otf.insert(otf.end(), cs1.begin(), cs1.end());
+    const uint32_t cffLen = static_cast<uint32_t>(otf.size() - cffOff);
+    writeDirEntry(0, "CFF ", cffOff, cffLen);
+
+    const uint32_t cmapOff = static_cast<uint32_t>(otf.size());
+    pushU16(0u);
+    pushU16(1u);
+    pushU16(3u);
+    pushU16(1u);
+    pushU32(12u);
+    pushU16(4u);
+    pushU16(32u);
+    pushU16(0u);
+    pushU16(4u);
+    pushU16(4u);
+    pushU16(1u);
+    pushU16(0u);
+    pushU16(0x0041u);
+    pushU16(0xFFFFu);
+    pushU16(0u);
+    pushU16(0x0041u);
+    pushU16(0xFFFFu);
+    pushU16(static_cast<uint16_t>(1 - 0x0041));
+    pushU16(1u);
+    pushU16(0u);
+    pushU16(0u);
+    writeDirEntry(1, "cmap", cmapOff, static_cast<uint32_t>(otf.size() - cmapOff));
+
+    const uint32_t headOff = static_cast<uint32_t>(otf.size());
+    pushZeroes(54u);
+    otf[headOff + 18] = 0x03u;
+    otf[headOff + 19] = 0xE8u;
+    writeDirEntry(2, "head", headOff, 54u);
+
+    const uint32_t hheaOff = static_cast<uint32_t>(otf.size());
+    pushZeroes(36u);
+    otf[hheaOff + 4] = 0x03u;
+    otf[hheaOff + 5] = 0x20u;
+    otf[hheaOff + 6] = 0xFFu;
+    otf[hheaOff + 7] = 0x38u;
+    otf[hheaOff + 35] = 2u;
+    writeDirEntry(3, "hhea", hheaOff, 36u);
+
+    const uint32_t hmtxOff = static_cast<uint32_t>(otf.size());
+    pushU16(500u);
+    pushU16(0u);
+    pushU16(600u);
+    pushU16(100u);
+    writeDirEntry(4, "hmtx", hmtxOff, 8u);
+
+    const uint32_t maxpOff = static_cast<uint32_t>(otf.size());
+    pushU32(0x00005000u);
+    pushU16(2u);
+    writeDirEntry(5, "maxp", maxpOff, 6u);
+
+    holo::TrueTypeFont cffFont;
+    HOLO_EXPECT(cffFont.loadFromMemory(otf));
+    const uint32_t gid = cffFont.findGlyphIndex('A');
+    HOLO_EXPECT(gid == 1u);
+    const holo::RasterizedGlyph glyph = cffFont.rasterizeGlyph(gid, cffFont.scaleForPixelHeight(32.0f));
+    HOLO_EXPECT(glyph.width > 5 && glyph.height > 5);
+}
+
+HOLO_TEST(RtlBidiAndColorLayerRecords_WhenParsedOrBuilt_PreserveOrderAndColors) {
+    holo::FontAtlas atlas;
+    holo::TextStyle style;
+    style.fontSize = 16.0f;
+
+    const std::string mixed = "Hi \xD7\xA9\xD7\x9C";
+    const holo::TextLayoutResult rtlRes = holo::TextLayout::build(atlas, mixed, style);
+    HOLO_EXPECT(rtlRes.lines.size() == 1u);
+
+    std::vector<holo::ColorGlyphLayer> emptyLayers;
+    holo::TrueTypeFont noColr;
+    HOLO_EXPECT(!noColr.queryColorLayers(1u, emptyLayers));
+}
+
+HOLO_TEST(BuildRich_MidLineSpansPreserveHitBounds) {
+    holo::FontAtlas atlas;
+    holo::TextStyle base;
+    base.fontSize = 16.0f;
+    const std::vector<holo::RichTextSpan> spans = {
+        holo::RichTextSpan{"Click ", base, 0u},
+        holo::RichTextSpan{"here", base, 42u},
+        holo::RichTextSpan{" to continue", base, 0u}
+    };
+    const holo::RichTextLayoutResult rich = holo::TextLayout::buildRich(atlas, spans, 400.0f);
+    HOLO_EXPECT(rich.runs.size() == 3u);
+    HOLO_EXPECT(!rich.runs[1].bounds.isEmpty());
+    HOLO_EXPECT(rich.runs[1].bounds.x > 0.0f);
+}
+
+HOLO_TEST(TextLayout_WordSpacingIndentTextBoxTrimAndDecorationStyles) {
+    holo::FontAtlas atlas;
+    holo::TextStyle baseStyle;
+    baseStyle.fontFamily = "fallback";
+    baseStyle.fontSize = 16.0f;
+    baseStyle.lineHeightMultiplier = 2.0f;
+
+    const holo::TextLayoutResult plainRes = holo::TextLayout::build(atlas, "Hello world", baseStyle, 400.0f);
+
+    holo::TextStyle spacedStyle = baseStyle;
+    spacedStyle.wordSpacing = 24.0f;
+    spacedStyle.textIndent = 30.0f;
+    spacedStyle.textBoxTrim = true;
+    const holo::TextLayoutResult spacedRes = holo::TextLayout::build(
+        atlas,
+        "Hello world next line wraps",
+        spacedStyle,
+        150.0f);
+
+    HOLO_EXPECT(spacedRes.lineCount >= 2);
+    HOLO_EXPECT_NEAR(spacedRes.lines[0].x, 30.0f, 0.5f);
+    HOLO_EXPECT_NEAR(spacedRes.lines[1].x, 0.0f, 0.5f);
+    HOLO_EXPECT(spacedRes.measuredSize.y < static_cast<float>(spacedRes.lineCount) * 32.0f);
+
+    holo::TextStyle wordOnly = baseStyle;
+    wordOnly.wordSpacing = 24.0f;
+    const holo::TextLayoutResult wordRes = holo::TextLayout::build(atlas, "Hello world", wordOnly, 400.0f);
+    HOLO_EXPECT_NEAR(wordRes.measuredSize.x - plainRes.measuredSize.x, 24.0f, 0.5f);
+
+    holo::DrawList solidList;
+    solidList.pushClipRect(holo::Rect(0.0f, 0.0f, 500.0f, 500.0f));
+    wordOnly.decoration = holo::Underline;
+    wordOnly.hasDecorationColor = true;
+    wordOnly.decorationColor = holo::Color(1.0f, 0.0f, 0.0f, 1.0f);
+    wordOnly.decorationStyle = holo::TextDecorationStyle::Solid;
+    solidList.addTextLayout(wordRes, holo::Vec2(0.0f, 0.0f), wordOnly);
+
+    holo::DrawList drawList;
+    drawList.pushClipRect(holo::Rect(0.0f, 0.0f, 500.0f, 500.0f));
+    wordOnly.decorationStyle = holo::TextDecorationStyle::Dashed;
+    drawList.addTextLayout(wordRes, holo::Vec2(0.0f, 0.0f), wordOnly);
+    HOLO_EXPECT(drawList.vertices().size() > solidList.vertices().size());
+    HOLO_EXPECT(drawList.vertices().back().primaryColor == wordOnly.decorationColor.toRgba8());
+
+    holo::DrawList wavyList;
+    wavyList.pushClipRect(holo::Rect(0.0f, 0.0f, 500.0f, 500.0f));
+    wordOnly.decorationStyle = holo::TextDecorationStyle::Wavy;
+    wavyList.addTextLayout(wordRes, holo::Vec2(0.0f, 0.0f), wordOnly);
+    HOLO_EXPECT(wavyList.vertices().size() > solidList.vertices().size());
+}
+
+namespace {
+void pushBe16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+void pushBe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    out.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+
+std::vector<uint8_t> buildSyntheticGsubLigature() {
+    std::vector<uint8_t> b;
+    pushBe16(b, 1);
+    pushBe16(b, 0);
+    pushBe16(b, 10);
+    pushBe16(b, 30);
+    pushBe16(b, 44);
+
+    pushBe16(b, 1);
+    pushBe32(b, holo::makeOpenTypeTag('D', 'F', 'L', 'T'));
+    pushBe16(b, 8);
+    pushBe16(b, 4);
+    pushBe16(b, 0);
+    pushBe16(b, 0);
+    pushBe16(b, 0xFFFFu);
+    pushBe16(b, 1);
+    pushBe16(b, 0);
+
+    pushBe16(b, 1);
+    pushBe32(b, holo::makeOpenTypeTag('l', 'i', 'g', 'a'));
+    pushBe16(b, 8);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 0);
+
+    pushBe16(b, 1);
+    pushBe16(b, 4);
+    pushBe16(b, 4);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 8);
+
+    pushBe16(b, 1);
+    pushBe16(b, 8);
+    pushBe16(b, 1);
+    pushBe16(b, 14);
+    pushBe16(b, 1);
+    pushBe16(b, 1);
+    pushBe16(b, 10);
+    pushBe16(b, 1);
+    pushBe16(b, 4);
+    pushBe16(b, 99);
+    pushBe16(b, 2);
+    pushBe16(b, 11);
+    return b;
+}
+
+std::vector<uint8_t> buildSyntheticGposKernAndMark() {
+    std::vector<uint8_t> b;
+    pushBe16(b, 1);
+    pushBe16(b, 0);
+    pushBe16(b, 10);
+    pushBe16(b, 32);
+    pushBe16(b, 58);
+
+    pushBe16(b, 1);
+    pushBe32(b, holo::makeOpenTypeTag('D', 'F', 'L', 'T'));
+    pushBe16(b, 8);
+    pushBe16(b, 4);
+    pushBe16(b, 0);
+    pushBe16(b, 0);
+    pushBe16(b, 0xFFFFu);
+    pushBe16(b, 2);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+
+    pushBe16(b, 2);
+    pushBe32(b, holo::makeOpenTypeTag('k', 'e', 'r', 'n'));
+    pushBe16(b, 14);
+    pushBe32(b, holo::makeOpenTypeTag('m', 'a', 'r', 'k'));
+    pushBe16(b, 20);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 0);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 1);
+
+    pushBe16(b, 2);
+    pushBe16(b, 6);
+    pushBe16(b, 38);
+
+    pushBe16(b, 2);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 8);
+    pushBe16(b, 1);
+    pushBe16(b, 12);
+    pushBe16(b, 0x0004u);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 18);
+    pushBe16(b, 1);
+    pushBe16(b, 1);
+    pushBe16(b, 10);
+    pushBe16(b, 1);
+    pushBe16(b, 11);
+    pushBe16(b, static_cast<uint16_t>(static_cast<int16_t>(-40)));
+
+    pushBe16(b, 4);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 8);
+    pushBe16(b, 1);
+    pushBe16(b, 12);
+    pushBe16(b, 18);
+    pushBe16(b, 1);
+    pushBe16(b, 24);
+    pushBe16(b, 36);
+    pushBe16(b, 1);
+    pushBe16(b, 1);
+    pushBe16(b, 200);
+    pushBe16(b, 1);
+    pushBe16(b, 1);
+    pushBe16(b, 10);
+    pushBe16(b, 1);
+    pushBe16(b, 0);
+    pushBe16(b, 6);
+    pushBe16(b, 1);
+    pushBe16(b, 100);
+    pushBe16(b, 200);
+    pushBe16(b, 1);
+    pushBe16(b, 4);
+    pushBe16(b, 1);
+    pushBe16(b, 500);
+    pushBe16(b, 700);
+    return b;
+}
+
+std::vector<uint8_t> buildSyntheticGdef() {
+    std::vector<uint8_t> b;
+    pushBe16(b, 1);
+    pushBe16(b, 0);
+    pushBe16(b, 12);
+    pushBe16(b, 0);
+    pushBe16(b, 0);
+    pushBe16(b, 0);
+    pushBe16(b, 1);
+    pushBe16(b, 200);
+    pushBe16(b, 1);
+    pushBe16(b, 3);
+    return b;
+}
+}
+
+HOLO_TEST(OpenTypeLayout_GsubLigatureAndGposKernMark) {
+    const std::vector<uint8_t> gsub = buildSyntheticGsubLigature();
+    const std::vector<uint8_t> gpos = buildSyntheticGposKernAndMark();
+    const std::vector<uint8_t> gdef = buildSyntheticGdef();
+
+    std::vector<uint8_t> combined(4u, 0u);
+    const uint32_t gsubOff = static_cast<uint32_t>(combined.size());
+    combined.insert(combined.end(), gsub.begin(), gsub.end());
+    const uint32_t gposOff = static_cast<uint32_t>(combined.size());
+    combined.insert(combined.end(), gpos.begin(), gpos.end());
+    const uint32_t gdefOff = static_cast<uint32_t>(combined.size());
+    combined.insert(combined.end(), gdef.begin(), gdef.end());
+
+    holo::OpenTypeLayout ot;
+    ot.load(
+        combined,
+        gsubOff,
+        static_cast<uint32_t>(gsub.size()),
+        gposOff,
+        static_cast<uint32_t>(gpos.size()),
+        gdefOff,
+        static_cast<uint32_t>(gdef.size()));
+    HOLO_EXPECT(ot.hasGsub());
+    HOLO_EXPECT(ot.hasGpos());
+    HOLO_EXPECT(ot.isMarkGlyph(200u));
+    HOLO_EXPECT(!ot.isMarkGlyph(10u));
+
+    std::vector<holo::OpenTypeGlyphRunItem> gsubRun = {
+        {10u, 0u, 0u, 0.0f, 0.0f, 0.0f, false},
+        {11u, 1u, 0u, 0.0f, 0.0f, 0.0f, false}
+    };
+    const std::vector<holo::OpenTypeFeatureRequest> gsubFeat = {
+        {holo::makeOpenTypeTag('l', 'i', 'g', 'a'), 0u}
+    };
+    ot.applyGsub(holo::makeOpenTypeTag('l', 'a', 't', 'n'), gsubFeat, gsubRun);
+    HOLO_EXPECT(gsubRun.size() == 1u);
+    HOLO_EXPECT(gsubRun[0].glyphIndex == 99u);
+
+    std::vector<holo::OpenTypeGlyphRunItem> kernRun = {
+        {10u, 0u, 0u, 0.0f, 0.0f, 0.0f, false},
+        {11u, 1u, 0u, 0.0f, 0.0f, 0.0f, false}
+    };
+    const std::vector<holo::OpenTypeFeatureRequest> gposFeat = {
+        {holo::makeOpenTypeTag('k', 'e', 'r', 'n'), 0u},
+        {holo::makeOpenTypeTag('m', 'a', 'r', 'k'), 0u}
+    };
+    ot.applyGpos(holo::makeOpenTypeTag('l', 'a', 't', 'n'), gposFeat, kernRun);
+    HOLO_EXPECT_NEAR(kernRun[0].xAdvanceDeltaUnits, -40.0f, 0.01f);
+
+    std::vector<holo::OpenTypeGlyphRunItem> markRun = {
+        {10u, 0u, 0u, 0.0f, 0.0f, 0.0f, false},
+        {200u, 1u, 0u, 0.0f, 0.0f, 0.0f, true}
+    };
+    ot.applyGpos(holo::makeOpenTypeTag('l', 'a', 't', 'n'), gposFeat, markRun);
+    HOLO_EXPECT_NEAR(markRun[1].xPlacementUnits, 400.0f, 0.01f);
+    HOLO_EXPECT_NEAR(markRun[1].yPlacementUnits, 500.0f, 0.01f);
+}
+
+HOLO_TEST(TextShaper_BiDiMirroringArabicFallbackAndDevanagariMatra) {
+    holo::FontAtlas atlas;
+    const uint32_t primarySlot = atlas.findFontSlot("default");
+    holo::TextStyle style;
+    style.fontSize = 16.0f;
+
+    const std::vector<uint32_t> bidiCps = {'A', ' ', '(', 0x05E9u, 0x05DCu, ')'};
+    const std::vector<uint32_t> bidiClus = {0, 1, 2, 3, 5, 7};
+    std::vector<holo::ShapedGlyphEntry> bidiOut;
+    uint8_t baseLevel = 0u;
+    holo::TextShaper::shapeParagraph(atlas, primarySlot, style, bidiCps, bidiClus, bidiOut, baseLevel);
+    HOLO_EXPECT(baseLevel == 0u);
+    HOLO_EXPECT(bidiOut.size() == 6u);
+    holo::TextShaper::reorderVisualLine(bidiOut.data(), bidiOut.size());
+    HOLO_EXPECT(bidiOut[0].codepoint == 'A');
+    HOLO_EXPECT(bidiOut[2].codepoint == '(');
+    HOLO_EXPECT(bidiOut[3].codepoint == 0x05DCu);
+    HOLO_EXPECT(bidiOut[4].codepoint == 0x05E9u);
+
+    const std::vector<uint32_t> rtlParens = {0x05E9u, '(', 0x05DCu, ')'};
+    const std::vector<uint32_t> rtlClus = {0, 2, 3, 5};
+    std::vector<holo::ShapedGlyphEntry> rtlParenOut;
+    holo::TextShaper::shapeParagraph(
+        atlas,
+        primarySlot,
+        style,
+        rtlParens,
+        rtlClus,
+        rtlParenOut,
+        baseLevel);
+    HOLO_EXPECT(baseLevel == 1u);
+    holo::TextShaper::reorderVisualLine(rtlParenOut.data(), rtlParenOut.size());
+    HOLO_EXPECT(rtlParenOut[1].codepoint == 0x05DCu);
+    HOLO_EXPECT(rtlParenOut[2].codepoint == ')');
+    HOLO_EXPECT(rtlParenOut[3].codepoint == 0x05E9u);
+
+    const std::vector<uint32_t> arabicCps = {0x0633u, 0x0644u, 0x0627u, 0x0645u};
+    const std::vector<uint32_t> arabicClus = {0, 2, 4, 6};
+    const uint32_t fallbackSlot = atlas.findFontSlot("fallback");
+    std::vector<holo::ShapedGlyphEntry> arabicOut;
+    holo::TextShaper::shapeParagraph(atlas, fallbackSlot, style, arabicCps, arabicClus, arabicOut, baseLevel);
+    HOLO_EXPECT(baseLevel == 1u);
+    HOLO_EXPECT(arabicOut.size() == 4u);
+    HOLO_EXPECT(arabicOut[0].codepoint == 0xFEB3u);
+    HOLO_EXPECT(arabicOut[1].codepoint == 0xFEE0u);
+    HOLO_EXPECT(arabicOut[2].codepoint == 0xFE8Eu);
+    HOLO_EXPECT(arabicOut[3].codepoint == 0xFEE1u);
+
+    const holo::TrueTypeFont* defaultFont = atlas.fontForSlot(primarySlot);
+    if (defaultFont != nullptr &&
+        defaultFont->openTypeLayout().hasGsubScript(holo::makeOpenTypeTag('a', 'r', 'a', 'b'))) {
+        std::vector<holo::ShapedGlyphEntry> otArabic;
+        holo::TextShaper::shapeParagraph(atlas, primarySlot, style, arabicCps, arabicClus, otArabic, baseLevel);
+        HOLO_EXPECT(otArabic.size() == 4u);
+        HOLO_EXPECT(otArabic[0].glyphPreShaped);
+        HOLO_EXPECT(otArabic[0].glyphIndex != defaultFont->findGlyphIndex(0x0633u));
+    }
+
+    const std::vector<uint32_t> devaCps = {0x0915u, 0x093Fu};
+    const std::vector<uint32_t> devaClus = {0, 3};
+    std::vector<holo::ShapedGlyphEntry> devaOut;
+    holo::TextShaper::shapeParagraph(atlas, primarySlot, style, devaCps, devaClus, devaOut, baseLevel);
+    HOLO_EXPECT(devaOut.size() == 2u);
+    HOLO_EXPECT(devaOut[0].codepoint == 0x093Fu);
+    HOLO_EXPECT(devaOut[1].codepoint == 0x0915u);
+
+    const holo::Style s = holo::style().ligatures(false).kerning(false);
+    const holo::ComputedStyle cs = holo::ComputedStyle::resolve(s, nullptr, holo::StyleResolveContext{});
+    const holo::TextStyle ts = cs.toTextStyle();
+    HOLO_EXPECT(!ts.ligatures);
+    HOLO_EXPECT(!ts.kerning);
 }

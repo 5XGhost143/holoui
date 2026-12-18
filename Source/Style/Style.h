@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Drawing/DrawCommand.h"
 #include "Drawing/Shadow.h"
 #include "Geometry/Vec2.h"
 #include "Motion/Easing.h"
@@ -70,6 +71,10 @@ public:
 
     Style width(const Length& value) const;
     Style height(const Length& value) const;
+    Style size(const Length& uniform) const;
+    Style size(const Length& widthValue, const Length& heightValue) const;
+    Style boxSizing(BoxSizing mode) const;
+    Style zoom(float factor) const;
     Style minWidth(const Length& value) const;
     Style maxWidth(const Length& value) const;
     Style minHeight(const Length& value) const;
@@ -84,6 +89,10 @@ public:
         const Length& rightVal,
         const Length& bottomVal,
         const Length& leftVal) const;
+    Style paddingTop(const Length& value) const;
+    Style paddingRight(const Length& value) const;
+    Style paddingBottom(const Length& value) const;
+    Style paddingLeft(const Length& value) const;
     Style paddingInline(const Length& horizontal) const;
     Style paddingBlock(const Length& vertical) const;
 
@@ -94,6 +103,10 @@ public:
         const Length& rightVal,
         const Length& bottomVal,
         const Length& leftVal) const;
+    Style marginTop(const Length& value) const;
+    Style marginRight(const Length& value) const;
+    Style marginBottom(const Length& value) const;
+    Style marginLeft(const Length& value) const;
     Style marginInline(const Length& horizontal) const;
     Style marginBlock(const Length& vertical) const;
 
@@ -101,14 +114,44 @@ public:
     Style borderWidth(const Length& widthValue) const;
     Style borderColor(const ColorSpec& colorValue) const;
     Style borderStyle(BorderStyle styleValue) const;
+    Style borderTop(const Length& widthValue) const;
+    Style borderTop(const Length& widthValue, const ColorSpec& borderColorValue) const;
+    Style borderRight(const Length& widthValue) const;
+    Style borderRight(const Length& widthValue, const ColorSpec& borderColorValue) const;
+    Style borderBottom(const Length& widthValue) const;
+    Style borderBottom(const Length& widthValue, const ColorSpec& borderColorValue) const;
+    Style borderLeft(const Length& widthValue) const;
+    Style borderLeft(const Length& widthValue, const ColorSpec& borderColorValue) const;
     Style outline(const Length& widthValue, const ColorSpec& outlineColorValue) const;
     Style outlineOffset(const Length& offsetValue) const;
     Style ring(
         const Length& widthValue,
         const ColorSpec& ringColorValue,
         const Length& offsetValue = 2.0f) const;
+    Style insetRing(const Length& widthValue, const ColorSpec& ringColorValue) const;
 
     Style background(const BrushSpec& brushValue) const;
+    Style backgroundImage(
+        TextureId textureId,
+        ObjectFit fit = ObjectFit::Cover,
+        const ColorSpec& tint = Color(1.0f, 1.0f, 1.0f, 1.0f)) const;
+    Style backgroundImage(
+        std::string_view filePath,
+        ObjectFit fit = ObjectFit::Cover,
+        const ColorSpec& tint = Color(1.0f, 1.0f, 1.0f, 1.0f)) const;
+    Style nineSlice(
+        TextureId textureId,
+        float uniformInset,
+        const Vec2& textureSize = Vec2(),
+        const ColorSpec& tint = Color(1.0f, 1.0f, 1.0f, 1.0f)) const;
+    Style nineSlice(
+        TextureId textureId,
+        float topInset,
+        float rightInset,
+        float bottomInset,
+        float leftInset,
+        const Vec2& textureSize = Vec2(),
+        const ColorSpec& tint = Color(1.0f, 1.0f, 1.0f, 1.0f)) const;
     Style color(const ColorSpec& textColorValue) const;
     Style accentColor(const ColorSpec& accentColorValue) const;
     Style caretColor(const ColorSpec& caretColorValue) const;
@@ -116,6 +159,7 @@ public:
     Style opacity(float value) const;
 
     Style flex(FlexDirection direction = FlexDirection::Row) const;
+    Style flexDirection(FlexDirection direction) const;
     Style gap(const Length& value) const;
     Style rowGap(const Length& value) const;
     Style columnGap(const Length& value) const;
@@ -125,19 +169,30 @@ public:
     Style align(JustifyContent value) const;
     Style alignSelf(AlignMode value) const;
     Style alignSelf(JustifyContent value) const;
+    Style justifySelf(AlignMode value) const;
+    Style justifySelf(JustifyContent value) const;
+    Style placeSelf(AlignMode value) const;
+    Style placeSelf(JustifyContent value) const;
     Style placeItems(AlignMode value) const;
     Style placeContent(JustifyContent value) const;
     Style grow(float value) const;
     Style shrink(float value) const;
+    Style flexBasis(const Length& value) const;
+    Style flexAuto() const;
+    Style flexNone() const;
+    Style order(int orderValue) const;
     Style wrap(bool enabled) const;
     Style divide(const Length& widthValue, const ColorSpec& dividerColor) const;
 
     Style grid(const GridTemplate& columns) const;
     Style grid(SubgridTag) const;
+    Style gridRows(const GridTemplate& rows) const;
     Style gridAutoFlowDense(bool enabled = true) const;
     Style gridGap(const Length& value) const;
     Style column(int startLine, int endLine) const;
     Style row(int startLine, int endLine) const;
+    Style colSpan(int spanCount) const;
+    Style rowSpan(int spanCount) const;
 
     Style radius(const Length& uniform) const;
     Style radius(
@@ -145,6 +200,15 @@ public:
         const Length& topRight,
         const Length& bottomRight,
         const Length& bottomLeft) const;
+    Style radiusTop(const Length& value) const;
+    Style radiusBottom(const Length& value) const;
+    Style radiusLeft(const Length& value) const;
+    Style radiusRight(const Length& value) const;
+    Style radiusTopLeft(const Length& value) const;
+    Style radiusTopRight(const Length& value) const;
+    Style radiusBottomRight(const Length& value) const;
+    Style radiusBottomLeft(const Length& value) const;
+    Style roundedFull() const;
     Style squircle(bool enabled = true) const;
     Style clipPath(ClipShape shape) const;
     Style clipCircle() const;
@@ -189,15 +253,23 @@ public:
     Style font(std::string_view familyName) const;
     Style fontSize(const Length& sizeValue) const;
     Style fontWeight(int weightValue) const;
+    Style fontStyle(FontStyle styleValue) const;
     Style lineHeight(float multiplier) const;
     Style letterSpacing(const Length& spacingValue) const;
     Style textAlign(TextAlign alignment) const;
     Style textAlign(AlignMode alignment) const;
     Style textDecoration(TextDecoration decoration) const;
+    Style textDecorationColor(const ColorSpec& colorValue) const;
+    Style textDecorationStyle(TextDecorationStyle styleValue) const;
     Style underlineOffset(float pixels) const;
     Style decorationThickness(float pixels) const;
+    Style textIndent(const Length& indentValue) const;
+    Style wordSpacing(const Length& spacingValue) const;
+    Style textBoxTrim(bool enabled = true) const;
     Style textTransform(TextTransform transform) const;
     Style tabularNums(bool enabled = true) const;
+    Style ligatures(bool enabled = true) const;
+    Style kerning(bool enabled = true) const;
     Style whiteSpace(WhiteSpace mode) const;
     Style textGradient(const BrushSpec& gradient) const;
     Style ellipsis(bool enabled = true) const;
@@ -217,8 +289,12 @@ public:
     Style child(WidgetType targetWidget, const Style& nestedStyle) const;
 
     Style translate(const Length& dx, const Length& dy) const;
+    Style translateX(const Length& dx) const;
+    Style translateY(const Length& dy) const;
     Style scale(float uniformFactor) const;
     Style scale(float scaleX, float scaleY) const;
+    Style scaleX(float factor) const;
+    Style scaleY(float factor) const;
     Style rotate(float angleDegrees) const;
     Style rotateX(float angleDegrees) const;
     Style rotateY(float angleDegrees) const;
@@ -242,13 +318,20 @@ public:
         float durationSeconds,
         int iterationCount = 1,
         const EasingCurve& curve = EasingCurve(EasingKind::EaseInOut)) const;
+    Style animationDelay(float delaySeconds) const;
+    Style animationDirection(AnimationDirection direction) const;
+    Style animationFillMode(AnimationFillMode fillMode) const;
     Style scrollDriven(const Keyframes& keyframesValue, float maxScrollRange = 0.0f) const;
 
     Style cursor(CursorKind cursorValue) const;
     Style overflow(OverflowMode overflowValue) const;
+    Style overflowX(OverflowMode overflowValue) const;
+    Style overflowY(OverflowMode overflowValue) const;
     Style smoothScroll(bool enabled = true) const;
     Style scrollSnap(ScrollSnapType snapType) const;
     Style scrollSnapAlign(AlignMode alignMode) const;
+    Style scrollMargin(const Length& marginValue) const;
+    Style scrollPadding(const Length& paddingValue) const;
     Style overscrollContain(bool enabled = true) const;
     Style scrollbarWidth(float pixels) const;
     Style scrollbarColor(const ColorSpec& thumbColor) const;
@@ -270,6 +353,7 @@ public:
     Style positionAnchor(std::string_view anchorNameValue) const;
     Style positionArea(AlignMode vertical, AlignMode horizontal = AlignMode::Center) const;
     Style visible(bool isVisibleValue) const;
+    Style visibility(VisibilityMode mode) const;
     Style windowDragRegion(bool enabled = true) const;
 
     Style mergedWith(const Style& overrideStyle) const;
@@ -278,6 +362,7 @@ public:
     bool hasChildRules() const;
     bool hasConditionalRules() const;
     bool hasHoverRules() const;
+    bool hasExplicitUserSelect() const;
     bool isEmpty() const;
     const std::vector<TransitionSpec>& transitions() const;
 
@@ -356,10 +441,30 @@ private:
 struct Style::RareData {
     std::optional<float> aspectRatio;
     std::optional<ObjectFit> objectFit;
+    std::optional<TextureId> backgroundImageTexture;
+    std::optional<std::string_view> backgroundImagePath;
+    std::optional<ObjectFit> backgroundImageFit;
+    ColorSpec backgroundImageTint;
+    std::optional<TextureId> nineSliceTexture;
+    float nineSliceTop = 0.0f;
+    float nineSliceRight = 0.0f;
+    float nineSliceBottom = 0.0f;
+    float nineSliceLeft = 0.0f;
+    std::optional<Vec2> nineSliceTextureSize;
+    ColorSpec nineSliceTint;
 
+    std::optional<BoxSizing> boxSizing;
+    std::optional<float> zoomFactor;
     Length outlineWidth;
     ColorSpec outlineColor;
     Length outlineOffset;
+    Length insetRingWidth;
+    ColorSpec insetRingColor;
+
+    Length borderTopWidth;
+    Length borderRightWidth;
+    Length borderBottomWidth;
+    Length borderLeftWidth;
 
     ColorSpec accentColor;
     ColorSpec caretColor;
@@ -368,12 +473,18 @@ struct Style::RareData {
     Length divideWidth;
     ColorSpec divideColor;
 
+    std::optional<AlignMode> justifySelf;
     std::optional<GridTemplate> gridColumns;
+    std::optional<GridTemplate> gridRows;
     std::optional<bool> gridAutoFlowDense;
+    std::optional<int> order;
+    Length flexBasis;
     std::optional<int> columnStart;
     std::optional<int> columnEnd;
     std::optional<int> rowStart;
     std::optional<int> rowEnd;
+    std::optional<int> columnSpan;
+    std::optional<int> rowSpan;
 
     std::optional<bool> squircle;
     std::optional<ClipShape> clipShape;
@@ -396,10 +507,18 @@ struct Style::RareData {
     std::optional<BlendMode> blendMode;
 
     std::optional<std::string_view> fontFamily;
+    std::optional<FontStyle> fontStyle;
+    ColorSpec textDecorationColor;
+    std::optional<TextDecorationStyle> textDecorationStyle;
     std::optional<float> underlineOffset;
     std::optional<float> decorationThickness;
+    Length textIndent;
+    Length wordSpacing;
+    std::optional<bool> textBoxTrim;
     std::optional<TextTransform> textTransform;
     std::optional<bool> tabularNums;
+    std::optional<bool> ligatures;
+    std::optional<bool> kerning;
     std::optional<WhiteSpace> whiteSpace;
     BrushSpec textGradient;
     std::optional<bool> ellipsis;
@@ -420,6 +539,8 @@ struct Style::RareData {
     Length translateX;
     Length translateY;
     std::optional<Vec2> scale;
+    std::optional<float> scaleX;
+    std::optional<float> scaleY;
     std::optional<float> rotateDegrees;
     std::optional<float> rotateXDegrees;
     std::optional<float> rotateYDegrees;
@@ -433,16 +554,24 @@ struct Style::RareData {
     std::optional<LayoutTransitionSpec> layoutTransition;
     std::optional<std::string_view> viewTransitionName;
     std::optional<AnimationSpec> animation;
+    std::optional<float> animationDelaySeconds;
+    std::optional<AnimationDirection> animationDirection;
+    std::optional<AnimationFillMode> animationFillMode;
 
     std::optional<OverflowMode> overflow;
+    std::optional<OverflowMode> overflowX;
+    std::optional<OverflowMode> overflowY;
     std::optional<bool> smoothScroll;
     std::optional<ScrollSnapType> scrollSnap;
     std::optional<AlignMode> scrollSnapAlign;
+    Length scrollMargin;
+    Length scrollPadding;
     std::optional<bool> overscrollContain;
     std::optional<float> scrollbarWidth;
     ColorSpec scrollbarColor;
     std::optional<bool> scrollbarGutterStable;
     std::optional<bool> userSelect;
+    std::optional<VisibilityMode> visibilityMode;
 
     std::optional<std::string_view> anchorName;
     std::optional<std::string_view> positionAnchor;

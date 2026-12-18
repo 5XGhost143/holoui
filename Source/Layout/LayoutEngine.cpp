@@ -16,19 +16,36 @@ float clampDimension(float value, float minVal, const std::optional<float>& maxV
     return result;
 }
 
+float scrollbarGutterRight(const ComputedStyle& style) {
+    if (style.rare == nullptr) {
+        return 0.0f;
+    }
+    if (style.rare->overflow == OverflowMode::Scroll &&
+        style.rare->scrollbarGutterStable &&
+        style.rare->scrollbarWidth > 0.0f) {
+        return style.rare->scrollbarWidth;
+    }
+    return 0.0f;
+}
+
 float horizontalFrameThickness(const ComputedStyle& style) {
-    return style.padding.horizontal() + style.borderWidth * 2.0f;
+    return style.padding.horizontal() +
+        style.effectiveBorderLeft() +
+        style.effectiveBorderRight() +
+        scrollbarGutterRight(style);
 }
 
 float verticalFrameThickness(const ComputedStyle& style) {
-    return style.padding.vertical() + style.borderWidth * 2.0f;
+    return style.padding.vertical() +
+        style.effectiveBorderTop() +
+        style.effectiveBorderBottom();
 }
 
 Rect computeContentBoxFromBorderBox(const Rect& borderBox, const ComputedStyle& style) {
-    const float insetLeft = style.borderWidth + style.padding.left;
-    const float insetTop = style.borderWidth + style.padding.top;
-    const float insetRight = style.borderWidth + style.padding.right;
-    const float insetBottom = style.borderWidth + style.padding.bottom;
+    const float insetLeft = style.effectiveBorderLeft() + style.padding.left;
+    const float insetTop = style.effectiveBorderTop() + style.padding.top;
+    const float insetRight = style.effectiveBorderRight() + style.padding.right + scrollbarGutterRight(style);
+    const float insetBottom = style.effectiveBorderBottom() + style.padding.bottom;
     return Rect(
         borderBox.x + insetLeft,
         borderBox.y + insetTop,
@@ -41,6 +58,10 @@ bool measuresMatch(const TextStyle& a, const TextStyle& b) {
         a.fontWeight == b.fontWeight &&
         a.lineHeightMultiplier == b.lineHeightMultiplier &&
         a.letterSpacing == b.letterSpacing &&
+        a.italic == b.italic &&
+        a.transform == b.transform &&
+        a.whiteSpace == b.whiteSpace &&
+        a.tabularNums == b.tabularNums &&
         a.wrap == b.wrap &&
         a.ellipsis == b.ellipsis &&
         a.lineClamp == b.lineClamp &&
@@ -60,27 +81,56 @@ const Style* LayoutEngine::resolveDefaultStylePtr(const LayoutNode& node) const 
     return nullptr;
 }
 
+const Style& LayoutEngine::resolveCachedStyle(const CachedStyleRef& ref, size_t index) const {
+    const LayoutNode& current = _nodes[index];
+    switch (ref.source) {
+    case CachedStyleRef::Declared:
+        return current.declaredStyle;
+    case CachedStyleRef::OwnedDefault:
+        return _ownedDefaultStyles[current.ownedDefaultIndex];
+    case CachedStyleRef::SharedDefault:
+        return *current.sharedDefaultStyle;
+    case CachedStyleRef::Effective:
+        return _effectiveStyles[index];
+    case CachedStyleRef::Uncached:
+    default:
+        return current.declaredStyle;
+    }
+}
+
 const Style& LayoutEngine::effectiveDeclaration(NodeId id) {
     const size_t index = static_cast<size_t>(id);
-    if (_effectiveStylePtrs[index] != nullptr) {
-        return *_effectiveStylePtrs[index];
+    if (id == kInvalidNode || index >= _nodeCount) {
+        static const Style emptyStyle;
+        return emptyStyle;
+    }
+    if (_effectiveStylePtrs.size() < _nodeCount) {
+        _effectiveStylePtrs.resize(_nodeCount);
+    }
+    if (_effectiveStyles.size() < _nodeCount) {
+        _effectiveStyles.resize(_nodeCount);
+    }
+    if (_effectiveStylePtrs[index].source != CachedStyleRef::Uncached) {
+        return resolveCachedStyle(_effectiveStylePtrs[index], index);
     }
 
     const LayoutNode& current = _nodes[index];
     const Style* defaultPtr = resolveDefaultStylePtr(current);
     if (!current.hasAncestorChildRules) {
         if (defaultPtr == nullptr) {
-            _effectiveStylePtrs[index] = &current.declaredStyle;
-            return *_effectiveStylePtrs[index];
+            _effectiveStylePtrs[index].source = CachedStyleRef::Declared;
+            return current.declaredStyle;
         }
         if (current.declaredStyle.isEmpty()) {
-            _effectiveStylePtrs[index] = defaultPtr;
-            return *_effectiveStylePtrs[index];
+            _effectiveStylePtrs[index].source = current.ownedDefaultIndex != kNoOwnedDefaultStyle
+                ? CachedStyleRef::OwnedDefault
+                : CachedStyleRef::SharedDefault;
+            return *defaultPtr;
         }
         _effectiveStyles[index] = *defaultPtr;
         _effectiveStyles[index].applyOverridesFrom(current.declaredStyle);
-        _effectiveStylePtrs[index] = &_effectiveStyles[index];
-        return *_effectiveStylePtrs[index];
+        _effectiveStylePtrs[index].source = CachedStyleRef::Effective;
+        return _effectiveStyles[index];
     }
 
     _effectiveStyles[index] = defaultPtr != nullptr ? *defaultPtr : Style();
@@ -105,8 +155,8 @@ const Style& LayoutEngine::effectiveDeclaration(NodeId id) {
     }
 
     _effectiveStyles[index].applyOverridesFrom(current.declaredStyle);
-    _effectiveStylePtrs[index] = &_effectiveStyles[index];
-    return *_effectiveStylePtrs[index];
+    _effectiveStylePtrs[index].source = CachedStyleRef::Effective;
+    return _effectiveStyles[index];
 }
 
 const Style& LayoutEngine::effectiveStyle(NodeId id) {
@@ -174,6 +224,7 @@ Vec2 LayoutEngine::measureText(NodeId id, float maxWidth, const SolveEnv& env) {
 void LayoutEngine::clear() {
     _nodeCount = 0;
     _ownedDefaultStyles.clear();
+    _effectiveStylePtrs.clear();
     _gridTemplateCount = 0;
     _rareArena.reset();
     _hasAnchorCandidates = false;
@@ -202,16 +253,22 @@ NodeId LayoutEngine::addNode(
     created.flags = NodeInteractionFlags{};
     created.hasAncestorChildRules = false;
     created.textContent.clear();
+    created.richSpans.clear();
     created.intrinsicContentSize = Vec2();
     created.imageTexture = kNoTexture;
     created.overlay = NodeVisualOverlay::None;
     created.caretOffsetX = 0.0f;
     created.caretOffsetY = 0.0f;
+    created.hasExplicitCaretY = false;
     created.selectionStartX = 0.0f;
     created.selectionEndX = 0.0f;
     created.hasTextSelection = false;
+    created.imeStartX = 0.0f;
+    created.imeEndX = 0.0f;
+    created.hasImeComposition = false;
     created.iconKind = IconKind::None;
     created.svgPath.clear();
+    created.svgDocKey = 0;
     created.svgFilled = false;
     created.svgViewBox = 24.0f;
     created.iconStrokeWidth = 2.0f;
@@ -224,6 +281,8 @@ NodeId LayoutEngine::addNode(
     created.contentBox = Rect();
     created.clipBox = Rect();
     created.hasClip = false;
+    created.animatedWidth.reset();
+    created.animatedHeight.reset();
     created.resolvedGridTrackOffsets.clear();
     created.resolvedGridTrackWidths.clear();
 
@@ -302,7 +361,7 @@ void LayoutEngine::compute(
     for (size_t i = 0; i < _nodeCount; i++) {
         _textMeasures[i].isValid = false;
     }
-    _effectiveStylePtrs.assign(_nodeCount, nullptr);
+    _effectiveStylePtrs.assign(_nodeCount, CachedStyleRef{});
     _resolveStates.assign(_nodeCount, ResolveState());
     _measureEntries.assign(_nodeCount, MeasureEntry());
     _gridTemplateCount = 0;
@@ -428,7 +487,41 @@ void LayoutEngine::resolveNodeStyle(
     ctx.containerHeight = containerHeight;
 
     ComputedStyle::resolveInto(effectiveDeclaration(id), parentComputed, ctx, target.computed);
-    if (target.computed.rare->overflow == OverflowMode::Scroll) {
+    if (target.computed.rare->boxSizing == BoxSizing::ContentBox) {
+        const float frameW = horizontalFrameThickness(target.computed);
+        const float frameH = verticalFrameThickness(target.computed);
+        if (target.computed.width.has_value()) {
+            *target.computed.width += frameW;
+        }
+        if (target.computed.minWidth > 0.0f) {
+            target.computed.minWidth += frameW;
+        }
+        if (target.computed.maxWidth.has_value()) {
+            *target.computed.maxWidth += frameW;
+        }
+        if (target.computed.height.has_value()) {
+            *target.computed.height += frameH;
+        }
+        if (target.computed.minHeight > 0.0f) {
+            target.computed.minHeight += frameH;
+        }
+        if (target.computed.maxHeight.has_value()) {
+            *target.computed.maxHeight += frameH;
+        }
+    }
+    if (target.animatedWidth.has_value()) {
+        target.computed.width = *target.animatedWidth;
+        target.computed.minWidth = 0.0f;
+        target.computed.maxWidth.reset();
+    }
+    if (target.animatedHeight.has_value()) {
+        target.computed.height = *target.animatedHeight;
+        target.computed.minHeight = 0.0f;
+        target.computed.maxHeight.reset();
+    }
+    const OverflowMode ovX = target.computed.rare->overflowX.value_or(target.computed.rare->overflow);
+    const OverflowMode ovY = target.computed.rare->overflowY.value_or(target.computed.rare->overflow);
+    if (ovX == OverflowMode::Scroll || ovY == OverflowMode::Scroll) {
         _hasScrollNodes = true;
     }
     if (!target.computed.rare->anchorName.empty() ||
@@ -468,10 +561,6 @@ Vec2 LayoutEngine::computeIntrinsicBorderSize(
     float availableHeight,
     const SolveEnv& env) {
     LayoutNode& current = _nodes[static_cast<size_t>(id)];
-    if (!current.computed.visible || current.computed.display == DisplayMode::None) {
-        return Vec2(0.0f, 0.0f);
-    }
-
     const float probeW = current.computed.width.value_or(availableWidth);
     const float probeH = current.computed.height.value_or(availableHeight);
     if ((probeW > 0.0f || probeH > 0.0f) && effectiveDeclaration(id).hasConditionalRules()) {
@@ -486,6 +575,10 @@ Vec2 LayoutEngine::computeIntrinsicBorderSize(
             env);
     }
 
+    if (!current.computed.visible || current.computed.display == DisplayMode::None) {
+        return Vec2(0.0f, 0.0f);
+    }
+
     const float frameW = horizontalFrameThickness(current.computed);
     const float frameH = verticalFrameThickness(current.computed);
 
@@ -497,7 +590,14 @@ Vec2 LayoutEngine::computeIntrinsicBorderSize(
     }
 
     Vec2 contentSize = current.intrinsicContentSize;
-    if (!current.textContent.empty() && env.fontAtlas != nullptr) {
+    if (!current.richSpans.empty() && env.fontAtlas != nullptr) {
+        const RichTextLayoutResult rich = TextLayout::buildRich(
+            *env.fontAtlas,
+            current.richSpans,
+            contentMaxWidth);
+        contentSize.x = std::max(contentSize.x, rich.measuredSize.x);
+        contentSize.y = std::max(contentSize.y, rich.measuredSize.y);
+    } else if (!current.textContent.empty() && env.fontAtlas != nullptr) {
         const Vec2 textSize = measureText(id, contentMaxWidth, env);
         contentSize.x = std::max(contentSize.x, textSize.x);
         contentSize.y = std::max(contentSize.y, textSize.y);
@@ -694,10 +794,13 @@ void LayoutEngine::layoutSubtree(NodeId id, const Rect& assignedBorderBox, const
     current.borderBox = assignedBorderBox;
 
     if (current.parent != kInvalidNode) {
-        const Rect& parentContent = _nodes[static_cast<size_t>(current.parent)].contentBox;
+        const LayoutNode& parentNode = _nodes[static_cast<size_t>(current.parent)];
+        const Rect& parentRef = current.computed.positionMode == PositionMode::Absolute
+            ? parentNode.borderBox
+            : parentNode.contentBox;
         resolveNodeStyle(
             id,
-            Vec2(parentContent.width, parentContent.height),
+            Vec2(parentRef.width, parentRef.height),
             assignedBorderBox.width,
             assignedBorderBox.height,
             env);
@@ -751,6 +854,23 @@ void LayoutEngine::layoutSubtree(NodeId id, const Rect& assignedBorderBox, const
 
     const size_t flowCount = _scratchFlowChildren.size() - flowBase;
     if (flowCount > 0) {
+        bool hasNonZeroOrder = false;
+        for (size_t fi = 0; fi < flowCount; fi++) {
+            const NodeId childId = _scratchFlowChildren[flowBase + fi];
+            if (_nodes[static_cast<size_t>(childId)].computed.rare->order != 0) {
+                hasNonZeroOrder = true;
+                break;
+            }
+        }
+        if (hasNonZeroOrder) {
+            std::stable_sort(
+                _scratchFlowChildren.begin() + static_cast<ptrdiff_t>(flowBase),
+                _scratchFlowChildren.end(),
+                [this](NodeId a, NodeId b) {
+                    return _nodes[static_cast<size_t>(a)].computed.rare->order <
+                        _nodes[static_cast<size_t>(b)].computed.rare->order;
+                });
+        }
         if (_nodes[static_cast<size_t>(id)].computed.display == DisplayMode::Grid) {
             layoutGridChildren(id, flowBase, flowCount, env);
         } else {
@@ -779,17 +899,27 @@ void LayoutEngine::layoutSubtree(NodeId id, const Rect& assignedBorderBox, const
     }
 
     LayoutNode& mutableSettled = _nodes[static_cast<size_t>(id)];
+    const OverflowMode effOvX = mutableSettled.computed.rare->overflowX.value_or(
+        mutableSettled.computed.rare->overflow);
+    const OverflowMode effOvY = mutableSettled.computed.rare->overflowY.value_or(
+        mutableSettled.computed.rare->overflow);
     mutableSettled.contentExtent = Vec2(
         std::max(0.0f, maxRight - mutableSettled.contentBox.x),
         std::max(0.0f, maxBottom - mutableSettled.contentBox.y));
     mutableSettled.maxScroll = Vec2(
-        std::max(0.0f, mutableSettled.contentExtent.x - mutableSettled.contentBox.width),
-        std::max(0.0f, mutableSettled.contentExtent.y - mutableSettled.contentBox.height));
-    if (mutableSettled.computed.rare->overflow == OverflowMode::Scroll) {
+        effOvX == OverflowMode::Scroll
+            ? std::max(0.0f, mutableSettled.contentExtent.x - mutableSettled.contentBox.width)
+            : 0.0f,
+        effOvY == OverflowMode::Scroll
+            ? std::max(0.0f, mutableSettled.contentExtent.y - mutableSettled.contentBox.height)
+            : 0.0f);
+    if (effOvX == OverflowMode::Scroll) {
         mutableSettled.scrollOffset.x = std::clamp(
             mutableSettled.scrollOffset.x,
             0.0f,
             mutableSettled.maxScroll.x);
+    }
+    if (effOvY == OverflowMode::Scroll) {
         mutableSettled.scrollOffset.y = std::clamp(
             mutableSettled.scrollOffset.y,
             0.0f,
@@ -803,7 +933,10 @@ void LayoutEngine::layoutFlexChildren(
     size_t flowCount,
     const SolveEnv& env) {
     const LayoutNode& parentNode = _nodes[static_cast<size_t>(parentId)];
-    const bool isRow = parentNode.computed.flexDirection == FlexDirection::Row;
+    const bool isRow = parentNode.computed.flexDirection == FlexDirection::Row ||
+        parentNode.computed.flexDirection == FlexDirection::RowReverse;
+    const bool isReverse = parentNode.computed.flexDirection == FlexDirection::RowReverse ||
+        parentNode.computed.flexDirection == FlexDirection::ColumnReverse;
     const Rect content = parentNode.contentBox;
     const float mainAvailable = isRow ? content.width : content.height;
     const float crossAvailable = isRow ? content.height : content.width;
@@ -833,6 +966,37 @@ void LayoutEngine::layoutFlexChildren(
         item.id = childId;
         item.baseMain = isRow ? intrinsic.x : intrinsic.y;
         item.baseCross = isRow ? intrinsic.y : intrinsic.x;
+        if (measuredChild.computed.rare->flexBasis.isSet()) {
+            LengthEvalContext basisEval;
+            basisEval.parentExtent = mainAvailable;
+            basisEval.fontSize = measuredChild.computed.fontSize;
+            basisEval.rootFontSize = env.rootFontSize;
+            basisEval.viewportSize = env.viewportSize;
+            basisEval.store = env.store;
+            const float basisPx = std::max(
+                0.0f,
+                measuredChild.computed.rare->flexBasis.resolve(basisEval, item.baseMain));
+            item.baseMain = isRow
+                ? clampDimension(basisPx, measuredChild.computed.minWidth, measuredChild.computed.maxWidth)
+                : clampDimension(basisPx, measuredChild.computed.minHeight, measuredChild.computed.maxHeight);
+        } else if (measuredChild.computed.flexGrow > 0.0f &&
+            measuredChild.computed.rare->overflow == OverflowMode::Scroll) {
+            const bool hasExplicitMain = isRow
+                ? measuredChild.computed.width.has_value()
+                : measuredChild.computed.height.has_value();
+            if (!hasExplicitMain) {
+                item.baseMain = isRow
+                    ? clampDimension(0.0f, measuredChild.computed.minWidth, measuredChild.computed.maxWidth)
+                    : clampDimension(0.0f, measuredChild.computed.minHeight, measuredChild.computed.maxHeight);
+            }
+        }
+        if (measuredChild.textContent.empty()) {
+            item.baseline = item.baseCross;
+        } else {
+            item.baseline = measuredChild.computed.effectiveBorderTop() +
+                measuredChild.computed.padding.top +
+                measuredChild.computed.fontSize * 0.8f;
+        }
         item.resolvedMain = item.baseMain;
         item.resolvedCross = item.baseCross;
         item.marginMainStart = isRow ? measuredChild.computed.margin.left : measuredChild.computed.margin.top;
@@ -981,12 +1145,13 @@ void LayoutEngine::layoutFlexChildren(
                     const LayoutNode& child = _nodes[static_cast<size_t>(item.id)];
                     const float share =
                         (item.shrink * std::max(1.0f, item.baseMain)) / activeShrinkWeight;
-                    const float target = std::max(0.0f, item.baseMain - deficit * share);
+                    const float rawTarget = item.baseMain - deficit * share;
+                    const float target = std::max(0.0f, rawTarget);
                     const float clamped = isRow
                         ? clampDimension(target, child.computed.minWidth, child.computed.maxWidth)
                         : clampDimension(target, child.computed.minHeight, child.computed.maxHeight);
                     item.resolvedMain = clamped;
-                    if (std::fabs(clamped - target) > 0.001f) {
+                    if (std::fabs(clamped - rawTarget) > 0.001f) {
                         _scratchFlexFrozen[frozenBase + k] = 1u;
                         newlyFrozen = true;
                     }
@@ -1009,17 +1174,32 @@ void LayoutEngine::layoutFlexChildren(
                         env);
                     item.baseCross = remeasured.y;
                     item.resolvedCross = remeasured.y;
+                    if (_nodes[static_cast<size_t>(item.id)].textContent.empty()) {
+                        item.baseline = item.baseCross;
+                    }
                 }
             }
         }
 
         float maxCross = 0.0f;
+        float maxAscent = 0.0f;
+        float maxDescent = 0.0f;
         for (size_t k = 0; k < line.count; k++) {
             const FlexItemScratch& item = _scratchFlexItems[line.first + k];
+            const LayoutNode& child = _nodes[static_cast<size_t>(item.id)];
+            const AlignMode crossAlign = child.computed.alignSelf.value_or(parentNode.computed.alignItems);
+            if (isRow && crossAlign == AlignMode::Baseline) {
+                const float ascent = item.marginCrossStart + item.baseline;
+                const float descent = std::max(0.0f, item.baseCross - item.baseline) + item.marginCrossEnd;
+                maxAscent = std::max(maxAscent, ascent);
+                maxDescent = std::max(maxDescent, descent);
+            }
             maxCross = std::max(
                 maxCross,
                 item.baseCross + item.marginCrossStart + item.marginCrossEnd);
         }
+        maxCross = std::max(maxCross, maxAscent + maxDescent);
+        line.lineMaxBaseline = maxAscent;
         line.lineCrossSize = (lineCount == 1 && crossAvailable > 0.0f)
             ? std::max(maxCross, crossAvailable)
             : maxCross;
@@ -1030,6 +1210,7 @@ void LayoutEngine::layoutFlexChildren(
         const size_t lineFirst = _scratchFlexLines[linesBase + lineIdx].first;
         const size_t lineItemCount = _scratchFlexLines[linesBase + lineIdx].count;
         const float lineCrossSize = _scratchFlexLines[linesBase + lineIdx].lineCrossSize;
+        const float lineMaxBaseline = _scratchFlexLines[linesBase + lineIdx].lineMaxBaseline;
         if (lineIdx > 0) {
             crossCursor += crossGap;
         }
@@ -1088,7 +1269,9 @@ void LayoutEngine::layoutFlexChildren(
             }
         }
 
-        float mainCursor = (isRow ? content.x : content.y) + mainOffset;
+        float mainCursor = isReverse
+            ? ((isRow ? content.right() : content.bottom()) - mainOffset)
+            : ((isRow ? content.x : content.y) + mainOffset);
 
         for (size_t k = 0; k < lineItemCount; k++) {
             FlexItemScratch item = _scratchFlexItems[lineFirst + k];
@@ -1128,9 +1311,9 @@ void LayoutEngine::layoutFlexChildren(
                 crossPos = crossCursor + item.marginCrossStart + freeCross * 0.5f;
             } else if (crossAlign == AlignMode::End) {
                 crossPos = crossCursor + item.marginCrossStart + freeCross;
+            } else if (isRow && crossAlign == AlignMode::Baseline) {
+                crossPos = crossCursor + std::max(item.marginCrossStart, lineMaxBaseline - item.baseline);
             }
-
-            mainCursor += item.autoMainStart ? autoMainShare : item.marginMainStart;
 
             if (!isRow && std::fabs(crossSize - item.baseCross) > 0.5f &&
                 !child.computed.height.has_value()) {
@@ -1145,15 +1328,29 @@ void LayoutEngine::layoutFlexChildren(
                     child.computed.maxHeight);
             }
 
+            if (isReverse) {
+                mainCursor -= item.autoMainEnd ? autoMainShare : item.marginMainEnd;
+                mainCursor -= item.resolvedMain;
+            } else {
+                mainCursor += item.autoMainStart ? autoMainShare : item.marginMainStart;
+            }
+
             const Rect childBorderBox = isRow
                 ? Rect(mainCursor, crossPos, item.resolvedMain, crossSize)
                 : Rect(crossPos, mainCursor, crossSize, item.resolvedMain);
 
             layoutSubtree(item.id, childBorderBox, env);
 
-            mainCursor += item.resolvedMain + (item.autoMainEnd ? autoMainShare : item.marginMainEnd);
-            if (k + 1 < lineItemCount) {
-                mainCursor += mainGap + extraBetween;
+            if (isReverse) {
+                mainCursor -= item.autoMainStart ? autoMainShare : item.marginMainStart;
+                if (k + 1 < lineItemCount) {
+                    mainCursor -= mainGap + extraBetween;
+                }
+            } else {
+                mainCursor += item.resolvedMain + (item.autoMainEnd ? autoMainShare : item.marginMainEnd);
+                if (k + 1 < lineItemCount) {
+                    mainCursor += mainGap + extraBetween;
+                }
             }
         }
 
@@ -1248,10 +1445,12 @@ void LayoutEngine::layoutGridChildren(
         for (size_t i = 0; i < colCount; i++) {
             const GridTrack& tr = _scratchGridTracks[tracksBase + i];
             if (tr.unit == TrackUnit::Fixed || (tr.unit == TrackUnit::MinMax && tr.fraction <= 0.0f)) {
-                const float fixedPx = tr.maxLength.isSet()
-                    ? tr.maxLength.resolve(eval, tr.minLength.resolve(eval, 0.0f))
-                    : tr.minLength.resolve(eval, 0.0f);
-                _scratchGridWidths[widthsBase + i] = std::max(0.0f, fixedPx);
+                const float minPx = tr.minLength.isSet() ? tr.minLength.resolve(eval, 0.0f) : 0.0f;
+                const float maxPx = tr.maxLength.isSet()
+                    ? tr.maxLength.resolve(eval, minPx)
+                    : minPx;
+                const float resolvedPx = tr.unit == TrackUnit::MinMax ? std::max(minPx, maxPx) : maxPx;
+                _scratchGridWidths[widthsBase + i] = std::max(0.0f, resolvedPx);
                 fixedSum += _scratchGridWidths[widthsBase + i];
             } else {
                 const float minPx = tr.minLength.isSet() ? tr.minLength.resolve(eval, 0.0f) : 0.0f;
@@ -1333,7 +1532,7 @@ void LayoutEngine::layoutGridChildren(
         const LayoutNode& child = _nodes[static_cast<size_t>(childId)];
 
         int explicitColStart = child.computed.rare->columnStart > 0 ? child.computed.rare->columnStart - 1 : -1;
-        int colSpan = 1;
+        int colSpan = std::max(1, child.computed.rare->columnSpan);
         if (child.computed.rare->columnStart > 0 &&
             child.computed.rare->columnEnd > child.computed.rare->columnStart) {
             colSpan = child.computed.rare->columnEnd - child.computed.rare->columnStart;
@@ -1344,7 +1543,7 @@ void LayoutEngine::layoutGridChildren(
         }
 
         int explicitRowStart = child.computed.rare->rowStart > 0 ? child.computed.rare->rowStart - 1 : -1;
-        int rowSpan = 1;
+        int rowSpan = std::max(1, child.computed.rare->rowSpan);
         if (child.computed.rare->rowStart > 0 && child.computed.rare->rowEnd > child.computed.rare->rowStart) {
             rowSpan = child.computed.rare->rowEnd - child.computed.rare->rowStart;
         }
@@ -1408,7 +1607,12 @@ void LayoutEngine::layoutGridChildren(
     _scratchGridOccupied.resize(occBase);
 
     const size_t placementCount = _scratchGridPlacements.size() - placementsBase;
-    const size_t rowCount = static_cast<size_t>(std::max(1, maxRowEnd));
+    const int32_t gRowIdx = parentNode.computed.rare->gridRowTemplateIndex;
+    const bool hasExplicitRows = gRowIdx >= 0 && static_cast<size_t>(gRowIdx) < _gridTemplateCount;
+    const size_t explicitRowCount = hasExplicitRows
+        ? _gridTemplates[static_cast<size_t>(gRowIdx)].tracks.size()
+        : 0u;
+    const size_t rowCount = std::max(static_cast<size_t>(std::max(1, maxRowEnd)), explicitRowCount);
     const size_t rowHeightsBase = _scratchGridRowHeights.size();
     _scratchGridRowHeights.resize(rowHeightsBase + rowCount, 0.0f);
     for (size_t pi = 0; pi < placementCount; pi++) {
@@ -1420,6 +1624,57 @@ void LayoutEngine::layoutGridChildren(
         for (int r = cell.rowStart; r < cell.rowStart + cell.rowSpan; r++) {
             const size_t rIdx = rowHeightsBase + static_cast<size_t>(r);
             _scratchGridRowHeights[rIdx] = std::max(_scratchGridRowHeights[rIdx], perRow);
+        }
+    }
+
+    if (hasExplicitRows) {
+        const GridTemplate& rowTmpl = _gridTemplates[static_cast<size_t>(gRowIdx)];
+        LengthEvalContext rowEval = eval;
+        rowEval.parentExtent = content.height;
+        const bool hasRepeatedRows = rowTmpl.autoFill && rowTmpl.tracks.empty();
+        const size_t definedRowCount = hasRepeatedRows ? rowCount : explicitRowCount;
+        float fixedRowSum = 0.0f;
+        float fractionRowSum = 0.0f;
+        for (size_t r = 0; r < rowCount; r++) {
+            if (r < definedRowCount) {
+                const GridTrack& tr = hasRepeatedRows ? rowTmpl.repeatedTrack : rowTmpl.tracks[r];
+                if (tr.unit == TrackUnit::Fixed || (tr.unit == TrackUnit::MinMax && tr.fraction <= 0.0f)) {
+                    const float minPx = tr.minLength.isSet() ? tr.minLength.resolve(rowEval, 0.0f) : 0.0f;
+                    const float maxPx = tr.maxLength.isSet()
+                        ? tr.maxLength.resolve(rowEval, minPx)
+                        : minPx;
+                    const float resolvedPx = tr.unit == TrackUnit::MinMax
+                        ? std::max(minPx, maxPx)
+                        : maxPx;
+                    _scratchGridRowHeights[rowHeightsBase + r] = std::max(0.0f, resolvedPx);
+                    fixedRowSum += _scratchGridRowHeights[rowHeightsBase + r];
+                } else {
+                    const float minPx = tr.minLength.isSet()
+                        ? tr.minLength.resolve(rowEval, 0.0f)
+                        : (content.height > 0.0f ? 0.0f : _scratchGridRowHeights[rowHeightsBase + r]);
+                    _scratchGridRowHeights[rowHeightsBase + r] = std::max(0.0f, minPx);
+                    fixedRowSum += _scratchGridRowHeights[rowHeightsBase + r];
+                    fractionRowSum += std::max(0.0f, tr.fraction);
+                }
+            } else {
+                fixedRowSum += _scratchGridRowHeights[rowHeightsBase + r];
+            }
+        }
+        const float totalRowGaps = rowCount > 1
+            ? rowGap * static_cast<float>(rowCount - 1)
+            : 0.0f;
+        const float availRowRemaining = content.height > 0.0f
+            ? std::max(0.0f, content.height - totalRowGaps - fixedRowSum)
+            : 0.0f;
+        if (availRowRemaining > 0.0f && fractionRowSum > 0.0f) {
+            for (size_t r = 0; r < definedRowCount; r++) {
+                const GridTrack& tr = hasRepeatedRows ? rowTmpl.repeatedTrack : rowTmpl.tracks[r];
+                const float frac = tr.fraction;
+                if (frac > 0.0f) {
+                    _scratchGridRowHeights[rowHeightsBase + r] +=
+                        availRowRemaining * (frac / fractionRowSum);
+                }
+            }
         }
     }
 
@@ -1443,18 +1698,29 @@ void LayoutEngine::layoutGridChildren(
                 _scratchGridRowHeights[rowHeightsBase + static_cast<size_t>(lastRow)]) -
             cellY;
 
+        const AlignMode justifyX = child.computed.rare->justifySelf.value_or(AlignMode::Stretch);
         const float boxWidth = child.computed.width.has_value()
             ? cell.measured.x
-            : clampDimension(
-                std::max(0.0f, cell.cellWidth - child.computed.margin.horizontal()),
-                child.computed.minWidth,
-                child.computed.maxWidth);
+            : (justifyX != AlignMode::Stretch
+                ? std::min(cell.measured.x, std::max(0.0f, cell.cellWidth - child.computed.margin.horizontal()))
+                : clampDimension(
+                    std::max(0.0f, cell.cellWidth - child.computed.margin.horizontal()),
+                    child.computed.minWidth,
+                    child.computed.maxWidth));
         const float boxHeight = child.computed.height.has_value()
             ? cell.measured.y
             : clampDimension(
                 std::max(0.0f, cellHeight - child.computed.margin.vertical()),
                 child.computed.minHeight,
                 child.computed.maxHeight);
+
+        const float freeCellW = std::max(0.0f, cell.cellWidth - child.computed.margin.horizontal() - boxWidth);
+        float offsetX = child.computed.margin.left;
+        if (justifyX == AlignMode::Center) {
+            offsetX += freeCellW * 0.5f;
+        } else if (justifyX == AlignMode::End) {
+            offsetX += freeCellW;
+        }
 
         const AlignMode alignY = child.computed.alignSelf.value_or(parentAlignItems);
         const float freeCellH = std::max(0.0f, cellHeight - child.computed.margin.vertical() - boxHeight);
@@ -1466,7 +1732,7 @@ void LayoutEngine::layoutGridChildren(
         }
 
         const Rect childBox(
-            cellX + child.computed.margin.left,
+            cellX + offsetX,
             cellY + offsetY,
             boxWidth,
             boxHeight);
@@ -1537,9 +1803,9 @@ void LayoutEngine::applyScrollAndPropagateOffset(
         trackX += delta.x;
     }
 
+    float stickyDx = 0.0f;
+    float stickyDy = 0.0f;
     if (current.computed.positionMode == PositionMode::Sticky && parentClipped) {
-        float stickyDx = 0.0f;
-        float stickyDy = 0.0f;
         if (current.computed.top.has_value()) {
             const float minY = activeClip.y + *current.computed.top;
             const float maxY = std::max(minY, activeClip.bottom() - current.borderBox.height);
@@ -1580,32 +1846,52 @@ void LayoutEngine::applyScrollAndPropagateOffset(
 
     Rect childClip = activeClip;
     bool childClipped = parentClipped;
-    if (current.computed.rare->overflow != OverflowMode::Visible) {
-        childClip = parentClipped ? activeClip.intersect(current.contentBox) : current.contentBox;
+    const OverflowMode effOvX = current.computed.rare->overflowX.value_or(current.computed.rare->overflow);
+    const OverflowMode effOvY = current.computed.rare->overflowY.value_or(current.computed.rare->overflow);
+    if (effOvX != OverflowMode::Visible || effOvY != OverflowMode::Visible) {
+        const float borderL = current.computed.effectiveBorderLeft();
+        const float borderT = current.computed.effectiveBorderTop();
+        const float borderR = current.computed.effectiveBorderRight();
+        const float borderB = current.computed.effectiveBorderBottom();
+        const float padLeft = current.borderBox.x + borderL;
+        const float padTop = current.borderBox.y + borderT;
+        const float padWidth = std::max(0.0f, current.borderBox.width - borderL - borderR);
+        const float padHeight = std::max(0.0f, current.borderBox.height - borderT - borderB);
+        const Rect axisClip(
+            effOvX != OverflowMode::Visible ? padLeft : activeClip.x,
+            effOvY != OverflowMode::Visible ? padTop : activeClip.y,
+            effOvX != OverflowMode::Visible ? padWidth : activeClip.width,
+            effOvY != OverflowMode::Visible ? padHeight : activeClip.height);
+        childClip = parentClipped ? activeClip.intersect(axisClip) : axisClip;
         childClipped = true;
     }
 
-    const Vec2 childDelta = delta - current.scrollOffset;
+    const Vec2 absDelta(delta.x + stickyDx, delta.y + stickyDy);
+    const Vec2 childDelta = absDelta - current.scrollOffset;
     for (NodeId childId : current.children) {
         const LayoutNode& child = _nodes[static_cast<size_t>(childId)];
         const Vec2 effectiveDelta = child.computed.positionMode == PositionMode::Absolute
-            ? delta
+            ? absDelta
             : childDelta;
         applyScrollAndPropagateOffset(childId, effectiveDelta, childClip, childClipped);
     }
 }
 
-void LayoutEngine::shiftSubtree(NodeId id, const Vec2& delta) {
+void LayoutEngine::shiftSubtree(NodeId id, const Vec2& delta, bool shiftOwnClip) {
     LayoutNode& current = _nodes[static_cast<size_t>(id)];
     current.borderBox.x += delta.x;
     current.borderBox.y += delta.y;
     current.contentBox.x += delta.x;
     current.contentBox.y += delta.y;
+    if (shiftOwnClip && current.hasClip) {
+        current.clipBox.x += delta.x;
+        current.clipBox.y += delta.y;
+    }
     for (float& trackX : current.resolvedGridTrackOffsets) {
         trackX += delta.x;
     }
     for (NodeId childId : current.children) {
-        shiftSubtree(childId, delta);
+        shiftSubtree(childId, delta, true);
     }
 }
 
