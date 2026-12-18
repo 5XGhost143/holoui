@@ -19,15 +19,43 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang ninja-build libx11-dev libvulkan-dev
+          sudo apt-get install -y clang ninja-build libx11-dev xz-utils
+
+      - name: Resolve latest Vulkan SDK version
+        id: vulkan-ver
+        run: |
+          ver="$(curl -sSfL https://vulkan.lunarg.com/sdk/latest/linux.txt | tr -d '[:space:]')"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Vulkan SDK
+        id: vulkan-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/VulkanSDK
+          key: linux-vulkan-${{ steps.vulkan-ver.outputs.version }}
 
       - name: Install Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1
-        with:
-          version: latest
-          cache: true
+        if: steps.vulkan-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${HOME}/VulkanSDK"
+          curl -sSfL \
+            "https://sdk.lunarg.com/sdk/download/latest/linux/vulkan_sdk.tar.xz?Human=true" \
+            -o /tmp/vulkan_sdk.tar.xz
+          tar -xf /tmp/vulkan_sdk.tar.xz -C "${HOME}/VulkanSDK"
+          rm -f /tmp/vulkan_sdk.tar.xz
 
-      - name: Build Pure Core
+      - name: Configure Vulkan SDK environment
+        run: |
+          sdk_dir="$(find "${HOME}/VulkanSDK" -maxdepth 2 -type d -name x86_64 | head -n 1)"
+          if [ -z "${sdk_dir}" ]; then
+            echo "Vulkan SDK x86_64 directory not found"
+            exit 1
+          fi
+          echo "VULKAN_SDK=${sdk_dir}" >> "$GITHUB_ENV"
+          echo "${sdk_dir}/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=${sdk_dir}/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Build and Test Pure Core
         run: |
           cmake -S . -B BuildCore -G Ninja \
             -DCMAKE_CXX_COMPILER=clang++ \
@@ -50,11 +78,40 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Vulkan SDK
-        uses: humbletim/install-vulkan-sdk@v1
+      - name: Resolve latest Vulkan SDK version
+        id: vulkan-ver
+        shell: pwsh
+        run: |
+          $ver = (Invoke-RestMethod -Uri "https://vulkan.lunarg.com/sdk/latest/windows.txt").Trim()
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Cache Vulkan SDK
+        id: vulkan-cache
+        uses: actions/cache@v4
         with:
-          version: latest
-          cache: true
+          path: C:\VulkanSDK
+          key: windows-vulkan-${{ steps.vulkan-ver.outputs.version }}
+
+      - name: Install Vulkan SDK
+        if: steps.vulkan-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $url = "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe?Human=true"
+          $installer = Join-Path $env:TEMP "vulkan_sdk.exe"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $proc = Start-Process -FilePath $installer `
+            -ArgumentList "--root", "C:\VulkanSDK", "--accept-licenses", "--default-answer", "--confirm-command", "install" `
+            -NoNewWindow -Wait -PassThru
+          Remove-Item -Force $installer
+          if ($proc.ExitCode -ne 0) {
+            exit $proc.ExitCode
+          }
+
+      - name: Configure Vulkan SDK environment
+        shell: pwsh
+        run: |
+          "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Build and Test Pure Core (MSVC)
         shell: pwsh
@@ -63,7 +120,7 @@ jobs:
           cmake --build BuildCore --config Release
           ctest --test-dir BuildCore -C Release --output-on-failure
 
-      - name: Build and Test Full Suite
+      - name: Build and Test Full Suite (Clang + Ninja)
         shell: pwsh
         run: |
           .\Scripts\build.ps1
