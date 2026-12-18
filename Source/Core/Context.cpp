@@ -688,25 +688,25 @@ std::vector<UiLayoutAnomaly> Context::detectDebugAnomalies() const {
 
 void Context::syncWithSystemSettings() {
     Theme detectedTheme = Theme::Dark;
-    bool reducedMotion = false;
+    bool isReducedMotion = false;
 #if defined(_WIN32)
     detectedTheme = Win32Platform::detectSystemTheme();
-    reducedMotion = Win32Platform::detectReducedMotion();
+    isReducedMotion = Win32Platform::detectReducedMotion();
 #elif defined(__APPLE__)
     detectedTheme = MacOSPlatform::detectSystemTheme();
-    reducedMotion = MacOSPlatform::detectReducedMotion();
+    isReducedMotion = MacOSPlatform::detectReducedMotion();
 #elif defined(__linux__)
     detectedTheme = LinuxPlatform::detectSystemTheme();
-    reducedMotion = LinuxPlatform::detectReducedMotion();
+    isReducedMotion = LinuxPlatform::detectReducedMotion();
 #endif
     if (_platformCallbacks.detectSystemTheme) {
         detectedTheme = _platformCallbacks.detectSystemTheme();
     }
     if (_platformCallbacks.detectReducedMotion) {
-        reducedMotion = _platformCallbacks.detectReducedMotion();
+        isReducedMotion = _platformCallbacks.detectReducedMotion();
     }
     _styleStore.setTheme(detectedTheme);
-    _reducedMotion = reducedMotion;
+    _reducedMotion = isReducedMotion;
 }
 
 void Context::setClipboardCallbacks(ClipboardCallbacks callbacks) {

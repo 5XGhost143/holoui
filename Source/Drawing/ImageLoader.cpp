@@ -995,8 +995,8 @@ DecodedImage decodeJpeg(std::span<const uint8_t> bytes) {
                 }
                 for (int c = 0; c < numComp; c++) {
                     if (comps[c].id == cid) {
-                        comps[c].dcIdx = dcIdx;
-                        comps[c].acIdx = acIdx;
+                        comps[c].dcIdx = static_cast<uint8_t>(dcIdx);
+                        comps[c].acIdx = static_cast<uint8_t>(acIdx);
                     }
                 }
             }

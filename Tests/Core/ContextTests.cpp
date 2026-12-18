@@ -560,9 +560,9 @@ HOLO_TEST(Accessibility_WidgetRolesRangesAndActionQueueExecution) {
             foundSld = true;
             sldId = n.id;
             HOLO_EXPECT(n.hasRangeValue);
-            HOLO_EXPECT_NEAR(n.minValue, 0.0, 0.001);
-            HOLO_EXPECT_NEAR(n.maxValue, 100.0, 0.001);
-            HOLO_EXPECT_NEAR(n.numericValue, 20.0, 0.001);
+            HOLO_EXPECT_NEAR(static_cast<float>(n.minValue), 0.0f, 0.001f);
+            HOLO_EXPECT_NEAR(static_cast<float>(n.maxValue), 100.0f, 0.001f);
+            HOLO_EXPECT_NEAR(static_cast<float>(n.numericValue), 20.0f, 0.001f);
         } else if (n.role == holo::AccessibleRole::TextBox && n.isPassword) {
             foundPwd = true;
             HOLO_EXPECT(n.value.empty());
@@ -580,7 +580,7 @@ HOLO_TEST(Accessibility_WidgetRolesRangesAndActionQueueExecution) {
         } else if (n.role == holo::AccessibleRole::ProgressBar) {
             foundProg = true;
             HOLO_EXPECT(n.hasRangeValue);
-            HOLO_EXPECT_NEAR(n.numericValue, 0.45, 0.01);
+            HOLO_EXPECT_NEAR(static_cast<float>(n.numericValue), 0.45f, 0.01f);
         } else if (n.role == holo::AccessibleRole::Dialog) {
             foundDlg = true;
         }

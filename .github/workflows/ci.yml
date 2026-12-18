@@ -116,12 +116,19 @@ jobs:
       - name: Build and Test Pure Core (MSVC)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           cmake -S . -B BuildCore -DHOLO_BUILD_ADAPTERS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build BuildCore --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir BuildCore -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build and Test Full Suite (Clang + Ninja)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           .\Scripts\build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\Scripts\test.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

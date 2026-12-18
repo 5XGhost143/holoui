@@ -18,6 +18,12 @@ using XDisplay = void;
 using XWindow = unsigned long;
 using XAtom = unsigned long;
 
+template <typename Fn>
+void loadDynamicSymbol(void* lib, const char* name, Fn& outFn) {
+    void* sym = dlsym(lib, name);
+    std::memcpy(&outFn, &sym, sizeof(outFn));
+}
+
 struct X11Api {
     void* lib = nullptr;
     XDisplay* (*openDisplay)(const char*) = nullptr;
@@ -45,16 +51,14 @@ struct X11Api {
         if (lib == nullptr) {
             return false;
         }
-        openDisplay = reinterpret_cast<XDisplay* (*)(const char*)>(dlsym(lib, "XOpenDisplay"));
-        closeDisplay = reinterpret_cast<int (*)(XDisplay*)>(dlsym(lib, "XCloseDisplay"));
-        internAtom = reinterpret_cast<XAtom (*)(XDisplay*, const char*, int)>(dlsym(lib, "XInternAtom"));
-        sendEvent = reinterpret_cast<int (*)(XDisplay*, XWindow, int, long, void*)>(dlsym(lib, "XSendEvent"));
-        changeProperty = reinterpret_cast<
-            int (*)(XDisplay*, XWindow, XAtom, XAtom, int, int, const unsigned char*, int)>(
-            dlsym(lib, "XChangeProperty"));
-        flush = reinterpret_cast<int (*)(XDisplay*)>(dlsym(lib, "XFlush"));
-        defaultScreen = reinterpret_cast<int (*)(XDisplay*)>(dlsym(lib, "XDefaultScreen"));
-        rootWindow = reinterpret_cast<XWindow (*)(XDisplay*, int)>(dlsym(lib, "XRootWindow"));
+        loadDynamicSymbol(lib, "XOpenDisplay", openDisplay);
+        loadDynamicSymbol(lib, "XCloseDisplay", closeDisplay);
+        loadDynamicSymbol(lib, "XInternAtom", internAtom);
+        loadDynamicSymbol(lib, "XSendEvent", sendEvent);
+        loadDynamicSymbol(lib, "XChangeProperty", changeProperty);
+        loadDynamicSymbol(lib, "XFlush", flush);
+        loadDynamicSymbol(lib, "XDefaultScreen", defaultScreen);
+        loadDynamicSymbol(lib, "XRootWindow", rootWindow);
         return openDisplay != nullptr && closeDisplay != nullptr && internAtom != nullptr &&
             sendEvent != nullptr && flush != nullptr;
     }
@@ -299,7 +303,8 @@ void LinuxPlatform::minimizeWindow(void* nativeWindowHandle) {
         return;
     }
     using XIconifyFn = int (*)(XDisplay*, XWindow, int);
-    const auto iconify = reinterpret_cast<XIconifyFn>(dlsym(x11.lib, "XIconifyWindow"));
+    XIconifyFn iconify = nullptr;
+    loadDynamicSymbol(x11.lib, "XIconifyWindow", iconify);
     if (iconify != nullptr && x11.defaultScreen != nullptr) {
         const XWindow win = static_cast<XWindow>(reinterpret_cast<uintptr_t>(nativeWindowHandle));
         iconify(display, win, x11.defaultScreen(display));
@@ -451,7 +456,12 @@ void LinuxPlatform::syncAccessibility(
         return;
     }
     using DbusBusGetFn = void* (*)(int, void*);
-    static auto busGet = reinterpret_cast<DbusBusGetFn>(dlsym(dbusLib, "dbus_bus_get"));
+    static DbusBusGetFn busGet = nullptr;
+    static bool busLoaded = false;
+    if (!busLoaded) {
+        busLoaded = true;
+        loadDynamicSymbol(dbusLib, "dbus_bus_get", busGet);
+    }
     if (busGet != nullptr) {
         (void)busGet(0, nullptr);
     }

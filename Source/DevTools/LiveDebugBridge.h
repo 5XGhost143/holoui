@@ -54,7 +54,9 @@ private:
     void serveHttpClients(Context& ctx, DevToolsState& state);
 
     std::uintptr_t _listenSocket = ~static_cast<std::uintptr_t>(0);
+#if defined(_WIN32)
     bool _winsockInitialized = false;
+#endif
     uint16_t _httpPort = 0;
     std::string _jsonDir;
     int _minIntervalMs = 150;

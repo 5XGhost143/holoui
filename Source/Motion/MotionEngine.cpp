@@ -277,7 +277,7 @@ void MotionEngine::stepImpl(
     const Vec2& viewportSize,
     float rootFontSize,
     const StyleStore& store,
-    bool reducedMotion) {
+    bool isReducedMotion) {
     if (_motionArena.bytesUsed() > 0) {
         _motionArena.reset();
     }
@@ -307,17 +307,17 @@ void MotionEngine::stepImpl(
         }
         const Style& effectiveStyle = hasActiveConditional ? flattenedStyle : baseStyle;
         const Style::RareData* rare = effectiveStyle.rareData();
-        const bool hasTransitions = !reducedMotion && rare != nullptr && !rare->transitions.empty();
-        const bool hasStarting = !reducedMotion && rare != nullptr && rare->startingStyle != nullptr;
-        const bool hasLayoutTrans = !reducedMotion && rare != nullptr && rare->layoutTransition.has_value() &&
+        const bool hasTransitions = !isReducedMotion && rare != nullptr && !rare->transitions.empty();
+        const bool hasStarting = !isReducedMotion && rare != nullptr && rare->startingStyle != nullptr;
+        const bool hasLayoutTrans = !isReducedMotion && rare != nullptr && rare->layoutTransition.has_value() &&
             rare->layoutTransition->durationSeconds > 0.0f;
-        const bool hasViewTrans = !reducedMotion && rare != nullptr &&
+        const bool hasViewTrans = !isReducedMotion && rare != nullptr &&
             rare->viewTransitionName.has_value() && !rare->viewTransitionName->empty();
         const bool hasAnimation = rare != nullptr && rare->animation.has_value() &&
             rare->animation->frames != nullptr &&
             !rare->animation->frames->stops().empty() &&
             (rare->animation->scrollDriven ||
-                (!reducedMotion && rare->animation->durationSeconds > 0.0f));
+                (!isReducedMotion && rare->animation->durationSeconds > 0.0f));
 
         if (!hasTransitions && !hasAnimation && !hasStarting && !hasLayoutTrans && !hasViewTrans) {
             if (!_states.empty()) {
@@ -382,7 +382,7 @@ void MotionEngine::stepImpl(
                 startEval.rootFontSize = rootFontSize;
                 startEval.store = &store;
                 startEval.arena = &_motionArena;
-                startEval.reducedMotion = reducedMotion;
+                startEval.reducedMotion = isReducedMotion;
                 populateNodeResolveFlags(startEval, node);
 
                 const ComputedStyle startComputed = ComputedStyle::resolve(
@@ -430,7 +430,7 @@ void MotionEngine::stepImpl(
         }
 
         if (hasLayoutTrans || hasViewTrans) {
-            applyLayoutTransition(effectiveStyle, state, node, deltaSeconds, reducedMotion);
+            applyLayoutTransition(effectiveStyle, state, node, deltaSeconds, isReducedMotion);
         } else {
             state.layoutTrack.active = false;
             state.previousLayoutBox = node.borderBox;
@@ -489,7 +489,7 @@ void MotionEngine::step(
     const Vec2& viewportSize,
     float rootFontSize,
     const StyleStore& store,
-    bool reducedMotion) {
+    bool isReducedMotion) {
     Style scratchStyle;
     stepImpl(
         nodes,
@@ -502,7 +502,7 @@ void MotionEngine::step(
         viewportSize,
         rootFontSize,
         store,
-        reducedMotion);
+        isReducedMotion);
 }
 
 void MotionEngine::step(
@@ -512,7 +512,7 @@ void MotionEngine::step(
     const Vec2& viewportSize,
     float rootFontSize,
     const StyleStore& store,
-    bool reducedMotion) {
+    bool isReducedMotion) {
     stepImpl(
         layout.nodesMutable(),
         [&layout](size_t idx) -> const Style& {
@@ -523,7 +523,7 @@ void MotionEngine::step(
         viewportSize,
         rootFontSize,
         store,
-        reducedMotion);
+        isReducedMotion);
 }
 
 void MotionEngine::applyLayoutTransition(
@@ -531,11 +531,11 @@ void MotionEngine::applyLayoutTransition(
     NodeMotionState& state,
     LayoutNode& node,
     float deltaSeconds,
-    bool reducedMotion) {
+    bool isReducedMotion) {
     const Style::RareData* rare = effectiveStyle.rareData();
     const bool hasLayout = rare != nullptr && rare->layoutTransition.has_value();
     const bool hasView = rare != nullptr && rare->viewTransitionName.has_value() && !rare->viewTransitionName->empty();
-    if (reducedMotion || (!hasLayout && !hasView)) {
+    if (isReducedMotion || (!hasLayout && !hasView)) {
         state.previousLayoutBox = node.borderBox;
         state.hasLayoutBox = true;
         return;
