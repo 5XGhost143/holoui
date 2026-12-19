@@ -85,6 +85,7 @@ Free functions `holo::loadFont(...)`, `holo::loadFontFromMemory(...)`, `holo::se
 - `OpenTypeLayout` & `TextShaper` provide zero-dependency C++20 complex text shaping: OpenType `GSUB` (`isol`/`init`/`medi`/`fina`/`liga`/`clig`/`rlig`/`calt`), `GPOS` (`kern`, `mark`, `mkmk`), `GDEF` mark skipping, UAX #9 BiDi level resolution & line reordering with paired character mirroring, Arabic contextual joining (with Unicode Presentation Forms B fallback), and Devanagari pre-base matra reordering. Controlled via `.ligatures(bool)` and `.kerning(bool)` (default `true`).
 - `TextLayout::build(...)` & `TextLayout::buildRich(...)` support wrapping, `Nowrap`/`Pre`/`PreWrap`, ellipsis truncation, `lineClamp`, `textBalance`, tabular digits, gradient fills, underlines/strikethroughs, and hit bounding boxes for inline `textLink` spans.
 - `TextLayout::caretOffsetForByte(...)`, `TextLayout::hitTestByteIndex(...)`, and `TextLayout::selectionRangesForBytes(...)` provide BiDi-aware caret placement, click-to-byte hit-testing, and disjoint multi-rect selection spans across mixed LTR/RTL text.
+- `TextLayout::hitTestByteIndexInLayout(...)` and `TextLayout::selectionRectsInLayout(...)` extend BiDi-aware hit-testing and per-line selection rectangles across wrapped multi-line layouts (used by `holo::text` with `.userSelect(true)`).
 - `TextLayoutCache` caches shaped text layouts keyed by text + style + max width across frames.
 
 ---
