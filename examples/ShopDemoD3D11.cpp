@@ -196,8 +196,8 @@ int runWin32D3D11Shop(bool smokeTest, const char* capturePath, int overrideW, in
 
     int exitCode = 0;
     int frames = 0;
-    int cachedW = state.width;
-    int cachedH = state.height;
+    int cachedW = static_cast<int>(scDesc.BufferDesc.Width);
+    int cachedH = static_cast<int>(scDesc.BufferDesc.Height);
     auto prevTime = std::chrono::steady_clock::now();
     while (state.running) {
         if (!holo_shop::pumpWin32Messages(state)) {

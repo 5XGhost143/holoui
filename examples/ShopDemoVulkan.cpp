@@ -492,8 +492,8 @@ int runWin32VulkanShop(bool smokeTest) {
 
     int exitCode = 0;
     int frames = 0;
-    int cachedW = state.width;
-    int cachedH = state.height;
+    int cachedW = static_cast<int>(vk.extent.width);
+    int cachedH = static_cast<int>(vk.extent.height);
     uint32_t frameSlot = 0;
     bool swapchainDirty = false;
     auto prevTime = std::chrono::steady_clock::now();

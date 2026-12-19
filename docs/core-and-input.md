@@ -138,6 +138,8 @@ Control methods:
 
 >Note: Any widget styled with `.windowDragRegion(true)` automatically registers `WindowHitZone::TitleBarDrag`, and overlays rendered on top mask out titlebar drag/button regions automatically.
 
+>Note: On Windows, calling `setTitleBarVisible(false)` / `bindNativeWindow(...)` changes the window's client rect. If you create your D3D11 or Vulkan swapchain before those calls, initialize your cached swapchain size from the actual created dimensions (e.g. `scDesc.BufferDesc.Width`/`Height` or `vk.extent.width`/`height`) rather than the refreshed `GetClientRect` size so frame 1 resizes immediately instead of stretching.
+
 ---
 
 ## 5. Platform Callbacks, Dialogs & Clipboard
