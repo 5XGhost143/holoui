@@ -24,8 +24,6 @@ Zero-dependency C++20 UI library for game engines, tools, and desktop apps.
 - [DevTools & Live Debugging](docs/devtools-and-debugging.md)
 - [AI Coding Context (`CONTEXT.md`)](CONTEXT.md)
 
----
-
 ## License
 
 [MIT](LICENSE)
