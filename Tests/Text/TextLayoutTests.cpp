@@ -949,3 +949,52 @@ HOLO_TEST(TextShaper_WhenDefaultFontHasSmallCaps_DoesNotApplySmcpByDefault) {
     HOLO_EXPECT(shaped[2].glyphIndex == defaultFont->findGlyphIndex('k'));
     HOLO_EXPECT(shaped[3].glyphIndex == defaultFont->findGlyphIndex('e'));
 }
+
+HOLO_TEST(TextShaper_BiDiDigitsWithColon_PreserveLtrOrder) {
+    holo::FontAtlas atlas;
+    const uint32_t defaultSlot = atlas.findFontSlot("default");
+    holo::TextStyle style;
+    style.fontSize = 16.0f;
+
+    const std::vector<uint32_t> cps = {'2', '3', ':', '4', '1'};
+    const std::vector<uint32_t> clusters = {0u, 1u, 2u, 3u, 4u};
+    std::vector<holo::ShapedGlyphEntry> shaped;
+    uint8_t baseLevel = 0u;
+    holo::TextShaper::shapeParagraph(atlas, defaultSlot, style, cps, clusters, shaped, baseLevel);
+    holo::TextShaper::reorderVisualLine(shaped.data(), shaped.size());
+
+    HOLO_EXPECT(baseLevel == 0u);
+    HOLO_EXPECT(shaped.size() == 5u);
+    HOLO_EXPECT(shaped[0].codepoint == '2');
+    HOLO_EXPECT(shaped[1].codepoint == '3');
+    HOLO_EXPECT(shaped[2].codepoint == ':');
+    HOLO_EXPECT(shaped[3].codepoint == '4');
+    HOLO_EXPECT(shaped[4].codepoint == '1');
+}
+
+HOLO_TEST(TextLayout_MultiLineHitTestAndSelectionRects_MatchWrappedLines) {
+    holo::FontAtlas atlas;
+    holo::TextStyle style;
+    style.fontFamily = "fallback";
+    style.fontSize = 16.0f;
+    style.wrap = true;
+
+    const std::string text = "Alpha beta gamma delta";
+    const holo::TextLayoutResult layout = holo::TextLayout::build(atlas, text, style, 110.0f);
+    HOLO_EXPECT(layout.lineCount >= 2);
+
+    const float line0Y = layout.lines[0].baselineY - layout.lines[0].ascent * 0.5f;
+    const float line1Y = layout.lines[1].baselineY - layout.lines[1].ascent * 0.5f;
+    const size_t hitLine0 = holo::TextLayout::hitTestByteIndexInLayout(layout, text, style, 2.0f, line0Y);
+    const size_t hitLine1 = holo::TextLayout::hitTestByteIndexInLayout(layout, text, style, 2.0f, line1Y);
+    HOLO_EXPECT(hitLine0 == 0u);
+    HOLO_EXPECT(hitLine1 > hitLine0);
+
+    const std::vector<holo::Rect> rects = holo::TextLayout::selectionRectsInLayout(
+        layout,
+        style,
+        0u,
+        text.size());
+    HOLO_EXPECT(rects.size() >= 2u);
+    HOLO_EXPECT(rects[1].y > rects[0].y + 5.0f);
+}

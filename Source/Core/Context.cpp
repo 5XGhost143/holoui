@@ -2767,7 +2767,30 @@ void Context::emitLayoutNode(NodeId id) {
                 std::max(0.0f, (current.contentBox.height - selH) * 0.5f);
             const Color selCol = rare->selectionColor.value_or(
                 Color(0.29f, 0.55f, 1.0f, 0.35f));
-            if (!current.textSelectionSpans.empty()) {
+            if (current.hasByteSelection && current.selectionEndByte > current.selectionStartByte) {
+                const TextStyle selStyle = current.computed.toTextStyle();
+                const TextLayoutResult& selLayout = resolveTextLayout(
+                    current.textContent,
+                    selStyle,
+                    current.contentBox.width);
+                const std::vector<Rect> rects = TextLayout::selectionRectsInLayout(
+                    selLayout,
+                    selStyle,
+                    current.selectionStartByte,
+                    current.selectionEndByte);
+                const float originX = current.contentBox.x - current.scrollOffset.x;
+                const float originY = current.contentBox.y - current.scrollOffset.y;
+                for (const Rect& r : rects) {
+                    const Rect worldRect(originX + r.x, originY + r.y, r.width, r.height);
+                    const Rect clipped = current.contentBox.intersect(worldRect);
+                    if (!clipped.isEmpty()) {
+                        _drawList.addFilledRect(
+                            clipped,
+                            selCol.withOpacity(localOpacity),
+                            CornerRadii(2.0f));
+                    }
+                }
+            } else if (!current.textSelectionSpans.empty()) {
                 for (const auto& [spanStart, spanEnd] : current.textSelectionSpans) {
                     const float selLeft = std::max(
                         current.contentBox.x,

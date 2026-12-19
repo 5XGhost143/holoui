@@ -328,8 +328,11 @@ void TextShaper::computeBiDiLevels(
                 if (classes[j] == BiDiClass::L) {
                     return BiDiClass::L;
                 }
-                if (classes[j] == BiDiClass::R || classes[j] == BiDiClass::EN || classes[j] == BiDiClass::AN) {
+                if (classes[j] == BiDiClass::R) {
                     return BiDiClass::R;
+                }
+                if (classes[j] == BiDiClass::EN || classes[j] == BiDiClass::AN) {
+                    return outBaseLevel == 1u ? BiDiClass::R : BiDiClass::L;
                 }
             }
             return sos;
@@ -339,8 +342,11 @@ void TextShaper::computeBiDiLevels(
             if (c == BiDiClass::L) {
                 return BiDiClass::L;
             }
-            if (c == BiDiClass::R || c == BiDiClass::EN || c == BiDiClass::AN) {
+            if (c == BiDiClass::R) {
                 return BiDiClass::R;
+            }
+            if (c == BiDiClass::EN || c == BiDiClass::AN) {
+                return outBaseLevel == 1u ? BiDiClass::R : BiDiClass::L;
             }
         }
         return sos;

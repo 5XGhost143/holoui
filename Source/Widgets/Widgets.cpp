@@ -370,18 +370,37 @@ void text(std::string_view content, const Style& customStyle) {
     sel.selectionAnchorByte = std::min(sel.selectionAnchorByte, visible.size());
     const TextStyle measureStyle = preview.toTextStyle();
     const float contentLeft = inter.previousBounds.x + preview.effectiveBorderLeft() + preview.padding.left;
+    const float contentTop = inter.previousBounds.y + preview.effectiveBorderTop() + preview.padding.top;
+    const float contentMaxWidth = std::max(
+        0.0f,
+        inter.previousBounds.width -
+            preview.effectiveBorderLeft() -
+            preview.effectiveBorderRight() -
+            preview.padding.horizontal());
     const std::string strVal(visible);
 
     if (inter.pressed && inter.hasBounds) {
         const float localX = ctx->input().mousePosition().x - contentLeft;
-        sel.caretByte = findCaretByteAtX(*ctx, strVal, measureStyle, localX);
+        const float localY = ctx->input().mousePosition().y - contentTop;
+        const TextLayoutResult hitLayout = TextLayout::build(
+            ctx->fontAtlas(),
+            strVal,
+            measureStyle,
+            contentMaxWidth);
+        sel.caretByte = TextLayout::hitTestByteIndexInLayout(hitLayout, strVal, measureStyle, localX, localY);
         if (!ctx->input().isShiftDown()) {
             sel.selectionAnchorByte = sel.caretByte;
         }
         sel.selectAll = false;
     } else if (inter.held && inter.hasBounds) {
         const float localX = ctx->input().mousePosition().x - contentLeft;
-        sel.caretByte = findCaretByteAtX(*ctx, strVal, measureStyle, localX);
+        const float localY = ctx->input().mousePosition().y - contentTop;
+        const TextLayoutResult hitLayout = TextLayout::build(
+            ctx->fontAtlas(),
+            strVal,
+            measureStyle,
+            contentMaxWidth);
+        sel.caretByte = TextLayout::hitTestByteIndexInLayout(hitLayout, strVal, measureStyle, localX, localY);
         sel.selectAll = false;
     }
 
@@ -405,8 +424,9 @@ void text(std::string_view content, const Style& customStyle) {
         selectionBounds(sel, strVal, s, e);
         if (e > s) {
             node.hasTextSelection = true;
-            node.selectionStartX = ctx->measureText(std::string_view(strVal.data(), s), measureStyle).x;
-            node.selectionEndX = ctx->measureText(std::string_view(strVal.data(), e), measureStyle).x;
+            node.hasByteSelection = true;
+            node.selectionStartByte = s;
+            node.selectionEndByte = e;
         }
     } else {
         sel.selectAll = false;

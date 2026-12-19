@@ -78,6 +78,9 @@ struct LayoutNode {
     float selectionStartX = 0.0f;
     float selectionEndX = 0.0f;
     std::vector<std::pair<float, float>> textSelectionSpans;
+    size_t selectionStartByte = 0;
+    size_t selectionEndByte = 0;
+    bool hasByteSelection = false;
     bool hasTextSelection = false;
     float imeStartX = 0.0f;
     float imeEndX = 0.0f;

@@ -1312,11 +1312,13 @@ TextStyle makeEditableLineStyle(const TextStyle& base) {
     return lineStyle;
 }
 
-std::vector<const PositionedGlyph*> collectVisualLineGlyphs(const TextLayoutResult& layout) {
+std::vector<const PositionedGlyph*> collectVisualGlyphsForLine(
+    const TextLayoutResult& layout,
+    int lineIndex) {
     std::vector<const PositionedGlyph*> out;
     out.reserve(layout.glyphs.size());
     for (const PositionedGlyph& g : layout.glyphs) {
-        if (g.isMark || g.lineIndex != 0) {
+        if (g.isMark || g.lineIndex != lineIndex) {
             continue;
         }
         if (!out.empty() && out.back()->clusterByte == g.clusterByte &&
@@ -1329,6 +1331,10 @@ std::vector<const PositionedGlyph*> collectVisualLineGlyphs(const TextLayoutResu
         return a->originX < b->originX;
     });
     return out;
+}
+
+std::vector<const PositionedGlyph*> collectVisualLineGlyphs(const TextLayoutResult& layout) {
+    return collectVisualGlyphsForLine(layout, 0);
 }
 }
 
@@ -1456,5 +1462,112 @@ std::vector<std::pair<float, float>> TextLayout::selectionRangesForBytes(
         }
     }
     return merged;
+}
+
+size_t TextLayout::hitTestByteIndexInLayout(
+    const TextLayoutResult& layout,
+    std::string_view utf8Text,
+    const TextStyle& style,
+    float localX,
+    float localY) {
+    if (utf8Text.empty() || layout.lines.empty() || style.fontSize <= 0.0f) {
+        return 0u;
+    }
+
+    const float fallbackStep = std::max(1.0f, style.fontSize * std::max(0.5f, style.lineHeightMultiplier));
+    const float lineStep = layout.lines.size() >= 2u
+        ? std::max(1.0f, layout.lines[1].baselineY - layout.lines[0].baselineY)
+        : fallbackStep;
+
+    int targetLine = 0;
+    if (localY > 0.0f) {
+        targetLine = static_cast<int>(layout.lines.size()) - 1;
+        for (size_t i = 0; i < layout.lines.size(); i++) {
+            const float slotBottom = (i + 1u < layout.lines.size())
+                ? (layout.lines[i + 1u].baselineY - layout.lines[i + 1u].ascent)
+                : (layout.lines[i].baselineY - layout.lines[i].ascent + lineStep);
+            if (localY < slotBottom) {
+                targetLine = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+
+    const std::vector<const PositionedGlyph*> glyphs = collectVisualGlyphsForLine(layout, targetLine);
+    if (glyphs.empty()) {
+        return targetLine > 0 ? utf8Text.size() : 0u;
+    }
+
+    const PositionedGlyph* first = glyphs.front();
+    if (localX <= first->originX) {
+        const bool isRtl = (first->bidiLevel % 2u) == 1u;
+        return isRtl ? nextUtf8ClusterByte(utf8Text, first->clusterByte) : first->clusterByte;
+    }
+    const PositionedGlyph* last = glyphs.back();
+    if (localX >= last->originX + last->advanceX) {
+        const bool isRtl = (last->bidiLevel % 2u) == 1u;
+        return isRtl ? last->clusterByte : nextUtf8ClusterByte(utf8Text, last->clusterByte);
+    }
+
+    for (const PositionedGlyph* g : glyphs) {
+        const float right = g->originX + g->advanceX;
+        if (localX <= right) {
+            const float mid = g->originX + g->advanceX * 0.5f;
+            const bool isRtl = (g->bidiLevel % 2u) == 1u;
+            if (isRtl) {
+                return localX >= mid ? g->clusterByte : nextUtf8ClusterByte(utf8Text, g->clusterByte);
+            }
+            return localX < mid ? g->clusterByte : nextUtf8ClusterByte(utf8Text, g->clusterByte);
+        }
+    }
+    return nextUtf8ClusterByte(utf8Text, last->clusterByte);
+}
+
+std::vector<Rect> TextLayout::selectionRectsInLayout(
+    const TextLayoutResult& layout,
+    const TextStyle& style,
+    size_t startByte,
+    size_t endByte) {
+    std::vector<Rect> rects;
+    const size_t lo = std::min(startByte, endByte);
+    const size_t hi = std::max(startByte, endByte);
+    if (layout.lines.empty() || lo >= hi || style.fontSize <= 0.0f) {
+        return rects;
+    }
+
+    for (size_t lineIdx = 0; lineIdx < layout.lines.size(); lineIdx++) {
+        const TextLineSpan& line = layout.lines[lineIdx];
+        const std::vector<const PositionedGlyph*> glyphs =
+            collectVisualGlyphsForLine(layout, static_cast<int>(lineIdx));
+        std::vector<std::pair<float, float>> spans;
+        for (const PositionedGlyph* g : glyphs) {
+            if (g->clusterByte >= lo && g->clusterByte < hi && g->advanceX > 0.0f) {
+                spans.emplace_back(g->originX, g->originX + g->advanceX);
+            }
+        }
+        if (spans.empty()) {
+            continue;
+        }
+
+        std::vector<std::pair<float, float>> merged;
+        merged.reserve(spans.size());
+        merged.push_back(spans.front());
+        for (size_t i = 1u; i < spans.size(); i++) {
+            if (spans[i].first <= merged.back().second + 0.5f) {
+                merged.back().second = std::max(merged.back().second, spans[i].second);
+            } else {
+                merged.push_back(spans[i]);
+            }
+        }
+
+        const float rectY = line.baselineY - line.ascent;
+        const float rectH = std::max(style.fontSize * 1.15f, line.ascent * 1.25f);
+        for (const auto& [minX, maxX] : merged) {
+            if (maxX > minX) {
+                rects.emplace_back(minX, rectY, maxX - minX, rectH);
+            }
+        }
+    }
+    return rects;
 }
 }

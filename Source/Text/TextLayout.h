@@ -88,6 +88,17 @@ public:
         const TextStyle& style,
         size_t startByte,
         size_t endByte);
+    static size_t hitTestByteIndexInLayout(
+        const TextLayoutResult& layout,
+        std::string_view utf8Text,
+        const TextStyle& style,
+        float localX,
+        float localY);
+    static std::vector<Rect> selectionRectsInLayout(
+        const TextLayoutResult& layout,
+        const TextStyle& style,
+        size_t startByte,
+        size_t endByte);
 };
 
 class TextLayoutCache {
