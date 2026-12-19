@@ -929,3 +929,23 @@ HOLO_TEST(BiDiCaretHitTestAndSelectionSpans_HandleMixedLtrRtlAndWoff1) {
     HOLO_EXPECT(woffFont.loadFromMemory(woff));
     HOLO_EXPECT(woffFont.findGlyphIndex('A') > 0u);
 }
+
+HOLO_TEST(TextShaper_WhenDefaultFontHasSmallCaps_DoesNotApplySmcpByDefault) {
+    holo::FontAtlas atlas;
+    const uint32_t defaultSlot = atlas.findFontSlot("default");
+    const holo::TrueTypeFont* defaultFont = atlas.fontForSlot(defaultSlot);
+    HOLO_EXPECT(defaultFont != nullptr && defaultFont->isValid());
+
+    holo::TextStyle style;
+    style.fontSize = 16.0f;
+    const std::vector<uint32_t> cps = {'F', 'a', 'k', 'e', 'A', 'I'};
+    const std::vector<uint32_t> clusters = {0u, 1u, 2u, 3u, 4u, 5u};
+    std::vector<holo::ShapedGlyphEntry> shaped;
+    uint8_t baseLevel = 0u;
+    holo::TextShaper::shapeParagraph(atlas, defaultSlot, style, cps, clusters, shaped, baseLevel);
+
+    HOLO_EXPECT(shaped.size() == cps.size());
+    HOLO_EXPECT(shaped[1].glyphIndex == defaultFont->findGlyphIndex('a'));
+    HOLO_EXPECT(shaped[2].glyphIndex == defaultFont->findGlyphIndex('k'));
+    HOLO_EXPECT(shaped[3].glyphIndex == defaultFont->findGlyphIndex('e'));
+}

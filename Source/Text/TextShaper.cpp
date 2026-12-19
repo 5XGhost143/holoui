@@ -524,7 +524,7 @@ void TextShaper::shapeParagraph(
         });
     }
 
-    static constexpr std::array<OpenTypeFeatureRequest, 11> kDefaultGsubFeatures = {{
+    static constexpr std::array<OpenTypeFeatureRequest, 10> kDefaultGsubFeatures = {{
         {makeOpenTypeTag('c', 'c', 'm', 'p'), 0u},
         {makeOpenTypeTag('l', 'o', 'c', 'l'), 0u},
         {makeOpenTypeTag('i', 's', 'o', 'l'), kFeatureIsol},
@@ -534,8 +534,7 @@ void TextShaper::shapeParagraph(
         {makeOpenTypeTag('r', 'l', 'i', 'g'), 0u},
         {makeOpenTypeTag('c', 'a', 'l', 't'), 0u},
         {makeOpenTypeTag('l', 'i', 'g', 'a'), 0u},
-        {makeOpenTypeTag('c', 'l', 'i', 'g'), 0u},
-        {makeOpenTypeTag('s', 'm', 'c', 'p'), 0u}
+        {makeOpenTypeTag('c', 'l', 'i', 'g'), 0u}
     }};
     static constexpr std::array<OpenTypeFeatureRequest, 3> kDefaultGposFeatures = {{
         {makeOpenTypeTag('k', 'e', 'r', 'n'), 0u},
