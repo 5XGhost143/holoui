@@ -131,14 +131,108 @@ const BuiltinThemes& builtinThemes() {
 }
 }
 
+ThemePreset& ThemePreset::color(std::string_view name, const Color& value) {
+    colors.emplace_back(std::string(name), value);
+    return *this;
+}
+
+ThemePreset& ThemePreset::color(std::string_view name, std::string_view hex) {
+    return color(name, Color::fromHex(hex));
+}
+
+ThemePreset& ThemePreset::length(std::string_view name, const Length& value) {
+    lengths.emplace_back(std::string(name), value);
+    return *this;
+}
+
+ThemePreset& ThemePreset::length(std::string_view name, float pixels) {
+    return length(name, Length::px(pixels));
+}
+
+ThemePreset& ThemePreset::length(std::string_view name, int pixels) {
+    return length(name, Length::px(static_cast<float>(pixels)));
+}
+
 StyleStore::StyleStore() = default;
 
 void StyleStore::setTheme(Theme theme) {
     _theme = theme;
+    _activeCustomTheme.clear();
+}
+
+bool StyleStore::setTheme(std::string_view name) {
+    const CustomThemeEntry* entry = findCustomTheme(name);
+    if (entry == nullptr) {
+        return false;
+    }
+    _theme = entry->base;
+    _activeCustomTheme = entry->name;
+    return true;
 }
 
 Theme StyleStore::theme() const {
     return _theme;
+}
+
+void StyleStore::registerTheme(std::string_view name, const ThemePreset& preset) {
+    if (name.empty()) {
+        return;
+    }
+    ThemePalette palette;
+    for (const auto& entry : preset.colors) {
+        setPaletteColor(palette, entry.first, entry.second);
+    }
+    for (const auto& entry : preset.lengths) {
+        setPaletteLength(palette, entry.first, entry.second);
+    }
+    if (CustomThemeEntry* existing = findCustomTheme(name)) {
+        existing->base = preset.base;
+        existing->palette = std::move(palette);
+    } else {
+        CustomThemeEntry created;
+        created.name = std::string(name);
+        created.base = preset.base;
+        created.palette = std::move(palette);
+        _customThemes.push_back(std::move(created));
+    }
+    if (_activeCustomTheme == name) {
+        _theme = preset.base;
+    }
+}
+
+bool StyleStore::unregisterTheme(std::string_view name) {
+    const auto it = std::find_if(
+        _customThemes.begin(),
+        _customThemes.end(),
+        [name](const CustomThemeEntry& entry) {
+            return entry.name == name;
+        });
+    if (it == _customThemes.end()) {
+        return false;
+    }
+    if (_activeCustomTheme == name) {
+        _activeCustomTheme.clear();
+    }
+    _customThemes.erase(it);
+    return true;
+}
+
+bool StyleStore::hasTheme(std::string_view name) const {
+    return findCustomTheme(name) != nullptr;
+}
+
+std::string_view StyleStore::activeCustomTheme() const {
+    return _activeCustomTheme;
+}
+
+std::vector<std::string> StyleStore::customThemeNames() const {
+    std::vector<std::string> names;
+    names.reserve(_customThemes.size());
+    for (const CustomThemeEntry& entry : _customThemes) {
+        names.push_back(entry.name);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
 }
 
 void StyleStore::setColorVar(std::string_view name, const Color& color) {
@@ -163,6 +257,9 @@ void StyleStore::resetUserVars() {
 std::vector<std::string> StyleStore::colorVarNames() const {
     std::vector<std::string> names;
     collectSortedKeys(activeDefaults().colors, names);
+    if (const ThemePalette* custom = activeCustomPalette()) {
+        collectSortedKeys(custom->colors, names);
+    }
     collectSortedKeys(_userColors, names);
     return names;
 }
@@ -170,6 +267,9 @@ std::vector<std::string> StyleStore::colorVarNames() const {
 std::vector<std::string> StyleStore::lengthVarNames() const {
     std::vector<std::string> names;
     collectSortedKeys(activeDefaults().lengths, names);
+    if (const ThemePalette* custom = activeCustomPalette()) {
+        collectSortedKeys(custom->lengths, names);
+    }
     collectSortedKeys(_userLengths, names);
     return names;
 }
@@ -191,10 +291,44 @@ const StyleStore::ThemePalette& StyleStore::activeDefaults() const {
     }
 }
 
+const StyleStore::ThemePalette* StyleStore::activeCustomPalette() const {
+    if (_activeCustomTheme.empty()) {
+        return nullptr;
+    }
+    const CustomThemeEntry* entry = findCustomTheme(_activeCustomTheme);
+    return entry != nullptr ? &entry->palette : nullptr;
+}
+
+StyleStore::CustomThemeEntry* StyleStore::findCustomTheme(std::string_view name) {
+    for (CustomThemeEntry& entry : _customThemes) {
+        if (entry.name == name) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+const StyleStore::CustomThemeEntry* StyleStore::findCustomTheme(std::string_view name) const {
+    for (const CustomThemeEntry& entry : _customThemes) {
+        if (entry.name == name) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
 Color StyleStore::resolveColorVar(std::string_view name, const Color& fallback) const {
     const uint64_t key = hashVarName(name);
     if (!_userColors.empty()) {
         if (const ColorEntry* found = _userColors.find(key)) {
+            if (found->name == name) {
+                return found->value;
+            }
+        }
+    }
+
+    if (const ThemePalette* custom = activeCustomPalette()) {
+        if (const ColorEntry* found = custom->colors.find(key)) {
             if (found->name == name) {
                 return found->value;
             }
@@ -217,6 +351,14 @@ float StyleStore::resolveLengthVar(
     const uint64_t key = hashVarName(name);
     if (!_userLengths.empty()) {
         if (const LengthEntry* found = _userLengths.find(key)) {
+            if (found->name == name) {
+                return found->value.resolve(context, fallbackPixels);
+            }
+        }
+    }
+
+    if (const ThemePalette* custom = activeCustomPalette()) {
+        if (const LengthEntry* found = custom->lengths.find(key)) {
             if (found->name == name) {
                 return found->value.resolve(context, fallbackPixels);
             }

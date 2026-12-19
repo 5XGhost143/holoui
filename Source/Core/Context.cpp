@@ -616,8 +616,32 @@ void Context::setTheme(Theme themeValue) {
     _styleStore.setTheme(themeValue);
 }
 
+bool Context::setTheme(std::string_view themeName) {
+    return _styleStore.setTheme(themeName);
+}
+
 Theme Context::theme() const {
     return _styleStore.theme();
+}
+
+void Context::registerTheme(std::string_view name, const ThemePreset& preset) {
+    _styleStore.registerTheme(name, preset);
+}
+
+bool Context::unregisterTheme(std::string_view name) {
+    return _styleStore.unregisterTheme(name);
+}
+
+bool Context::hasTheme(std::string_view name) const {
+    return _styleStore.hasTheme(name);
+}
+
+std::string_view Context::activeCustomTheme() const {
+    return _styleStore.activeCustomTheme();
+}
+
+std::vector<std::string> Context::customThemeNames() const {
+    return _styleStore.customThemeNames();
 }
 
 void Context::setVar(std::string_view name, const Color& color) {
@@ -3127,8 +3151,34 @@ void setTheme(Theme themeValue) {
     }
 }
 
+bool setTheme(std::string_view themeName) {
+    return gCurrentContext != nullptr && gCurrentContext->setTheme(themeName);
+}
+
 Theme theme() {
     return gCurrentContext != nullptr ? gCurrentContext->theme() : Theme::Dark;
+}
+
+void registerTheme(std::string_view name, const ThemePreset& preset) {
+    if (gCurrentContext != nullptr) {
+        gCurrentContext->registerTheme(name, preset);
+    }
+}
+
+bool unregisterTheme(std::string_view name) {
+    return gCurrentContext != nullptr && gCurrentContext->unregisterTheme(name);
+}
+
+bool hasTheme(std::string_view name) {
+    return gCurrentContext != nullptr && gCurrentContext->hasTheme(name);
+}
+
+std::string_view activeCustomTheme() {
+    return gCurrentContext != nullptr ? gCurrentContext->activeCustomTheme() : std::string_view();
+}
+
+std::vector<std::string> customThemeNames() {
+    return gCurrentContext != nullptr ? gCurrentContext->customThemeNames() : std::vector<std::string>();
 }
 
 void setVar(std::string_view name, const Color& color) {

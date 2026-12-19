@@ -219,7 +219,13 @@ public:
     float effectiveScale() const;
 
     void setTheme(Theme themeValue);
+    bool setTheme(std::string_view themeName);
     Theme theme() const;
+    void registerTheme(std::string_view name, const ThemePreset& preset);
+    bool unregisterTheme(std::string_view name);
+    bool hasTheme(std::string_view name) const;
+    std::string_view activeCustomTheme() const;
+    std::vector<std::string> customThemeNames() const;
     void setVar(std::string_view name, const Color& color);
     void setVar(std::string_view name, std::string_view hexColor);
     void setVar(std::string_view name, const char* hexColor);
@@ -593,7 +599,13 @@ Context* currentContext();
 void setCurrentContext(Context* context);
 
 void setTheme(Theme themeValue);
+bool setTheme(std::string_view themeName);
 Theme theme();
+void registerTheme(std::string_view name, const ThemePreset& preset);
+bool unregisterTheme(std::string_view name);
+bool hasTheme(std::string_view name);
+std::string_view activeCustomTheme();
+std::vector<std::string> customThemeNames();
 void setVar(std::string_view name, const Color& color);
 void setVar(std::string_view name, std::string_view hexColor);
 void setVar(std::string_view name, const char* hexColor);

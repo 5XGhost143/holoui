@@ -202,3 +202,25 @@ Every built-in theme defines:
 - **Lengths**: `"radius"`, `"gap"`, `"padding"`
 
 All widgets read these variables dynamically, so switching themes or calling `setVar(...)` updates the entire application instantaneously on the next frame (even live via `LiveDebugBridge` HTTP commands).
+
+### Named Custom Themes (`registerTheme`)
+Register reusable named themes on top of any built-in base `Theme` and switch between them by name:
+
+```cpp
+ui.registerTheme(
+    "ember",
+    holo::ThemePreset{holo::Theme::Dark}
+        .color("bg", "#09090c")
+        .color("surface", "#111116")
+        .color("accent", "#ff6a00")
+        .length("radius", 10));
+
+ui.setTheme("ember");
+```
+
+Available methods (on `Context`, `StyleStore`, and as `holo::*` free functions):
+- `registerTheme(name, preset)` — registers or overwrites a named custom theme (empty names are ignored; updating the active theme applies immediately).
+- `setTheme(name)` — activates a registered custom theme and returns `true` if found (calling `setTheme(holo::Theme)` switches back to a built-in theme and clears the active custom name).
+- `unregisterTheme(name)`, `hasTheme(name)`, `activeCustomTheme()`, `customThemeNames()`.
+
+Token resolution order: `setVar(...)` user overrides → active custom theme preset → base built-in `Theme` defaults → fallback. `resetUserVars()` clears only `setVar(...)` overrides, restoring the active custom theme values.

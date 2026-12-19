@@ -182,6 +182,7 @@ ui.endFrame();
 ### Colors & Brushes
 - Colors: `"#rrggbb"`, `"#rrggbbaa"`, `Color(r,g,b,a)`, `rgb(r,g,b)`, `rgba(r,g,b,a)`, `hsl(h,s,l,a)`, `oklch(l,c,h,a)`, `colorMix(a,b,t)`, `withAlpha(c,a)`, `lightDark(light, dark)`, `var("accent")`, `pick(cond, t, f)`, `pickBrush(cond, t, f)`
 - Theme vars: `"bg"`, `"surface"`, `"surface-elevated"`, `"text"`, `"text-muted"`, `"border"`, `"accent"`, `"accent-hover"`, `"danger"`, `"success"`, `"warning"`, `"info"`, `"radius"`, `"gap"`, `"padding"`
+- Custom themes: `registerTheme(name, ThemePreset{base}.color(...).length(...))`, `setTheme(name)`, `unregisterTheme(name)`, `hasTheme(name)`, `activeCustomTheme()`, `customThemeNames()` (on `Context`, `StyleStore`, and `holo::*`; resolution: `setVar` overrides -> active custom theme -> base `Theme`).
 - Gradients (`Brush`): `linearGradient(...)`, `radialGradient(...)`, `conicGradient(...)`, `repeatingLinearGradient(...)`, `repeatingRadialGradient(...)`
 
 ### Chainable `Style` Methods
@@ -208,6 +209,7 @@ ui.endFrame();
 - `ui.bindNativeWindow(hwnd, true)` + `ui.setTitleBarVisible(false)` removes native OS frame (cross-platform via `WindowCallbacks` / Win32 hook).
 - `ui.setWindowAppearance(WindowBackdrop::Mica | Acrylic | Tabbed | Blur | None, darkTitleBar, roundedCorners)`.
 - Use `holo::beginTitleBar(...)` ... `holo::endTitleBar()` inside your UI, mark draggable areas with `.windowDragRegion(true)`, and route `WM_NCHITTEST` via `ui.hitTestWindowFrame(x, y)`.
+- For fully custom minimize/maximize/close buttons instead of the fixed `Windows`/`MacOS` titlebar presets, place your own buttons inside a `.windowDragRegion(true)` `box(...)` and call `holo::minimizeWindow()`, `holo::toggleMaximizeWindow()`, `holo::closeWindow()`, or `holo::startWindowDrag()`. Windows 11 hover Snap Layouts additionally require `ui.registerWindowFrameRect(WindowHitZone::MaximizeButton, bounds)`.
 
 ### DevTools & AI Live Debugger (requires `ui.setUiDevMode(true)` to draw DevTools)
 - In-app UI widgets: `holo::devDebuggerOverlay()`, `holo::showInspector()`, `holo::debugMetrics()`, `holo::devThemeEditor()`.

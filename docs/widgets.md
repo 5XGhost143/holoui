@@ -337,3 +337,31 @@ holo::beginTitleBar("Ember Studio", holo::TitleBarStylePreset::Windows, hwnd);
     holo::badge("v2.0", holo::BadgeVariant::Accent);
 const holo::TitleBarActions actions = holo::endTitleBar();
 ```
+
+The built-in `Windows` and `MacOS` presets use fixed control styling. To build fully custom minimize, maximize, and close buttons, use a `box(...)` with `.windowDragRegion(true)` and call the free window helpers (`holo::minimizeWindow()`, `holo::toggleMaximizeWindow()`, `holo::closeWindow()`, `holo::startWindowDrag()`):
+
+```cpp
+holo::box(holo::style()
+    .width(holo::percent(100))
+    .height(40)
+    .padding(0, 12)
+    .flex(holo::Row)
+    .align(holo::Center)
+    .justify(holo::SpaceBetween)
+    .windowDragRegion(true));
+    holo::text("Ember Studio", holo::style().pointerEvents(false));
+    holo::box(holo::style().flex(holo::Row).gap(6).align(holo::Center));
+        if (holo::button("-", minStyle)) {
+            holo::minimizeWindow();
+        }
+        if (holo::button("[]", maxStyle)) {
+            holo::toggleMaximizeWindow();
+        }
+        if (holo::button("x", closeStyle)) {
+            holo::closeWindow();
+        }
+    holo::end();
+holo::end();
+```
+
+On Windows 11, native Snap Layouts on hover require `Context::registerWindowFrameRect(WindowHitZone::MaximizeButton, bounds)` (there is no `.windowHitZone(...)` style builder yet for standalone `button` / `iconButton` widgets).

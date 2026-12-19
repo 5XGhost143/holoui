@@ -430,3 +430,97 @@ HOLO_TEST(PickPickBrushAndIfTrue_WhenMixedTokenTypesProvided_SelectExpectedValue
     HOLO_EXPECT_NEAR(baseResolved.opacity, 1.0f, 0.001f);
     ui.endFrame();
 }
+
+HOLO_TEST(StyleStore_RegisterAndActivateCustomTheme_ResolvesPrecedenceAndLifecycle) {
+    holo::StyleStore store;
+    holo::LengthEvalContext lenCtx;
+
+    store.registerTheme("", holo::ThemePreset{holo::Theme::Light}.color("accent", "#ff0000"));
+    HOLO_EXPECT(store.customThemeNames().empty());
+
+    store.registerTheme(
+        "ember",
+        holo::ThemePreset{holo::Theme::Dark}
+            .color("accent", "#ff6a00")
+            .color("brand-glow", "#ff9933")
+            .length("radius", 14)
+            .length("chip-gap", 6.5f));
+    store.registerTheme(
+        "paper",
+        holo::ThemePreset{holo::Theme::Light}
+            .color("accent", "#0ea5e9"));
+
+    HOLO_EXPECT(store.hasTheme("ember"));
+    HOLO_EXPECT(store.hasTheme("paper"));
+    HOLO_EXPECT(!store.hasTheme("missing"));
+    HOLO_EXPECT(store.customThemeNames().size() == 2u);
+    HOLO_EXPECT(store.customThemeNames()[0] == "ember");
+    HOLO_EXPECT(store.customThemeNames()[1] == "paper");
+
+    HOLO_EXPECT(!store.setTheme("missing"));
+    HOLO_EXPECT(store.activeCustomTheme().empty());
+
+    HOLO_EXPECT(store.setTheme("ember"));
+    HOLO_EXPECT(store.activeCustomTheme() == "ember");
+    HOLO_EXPECT(store.theme() == holo::Theme::Dark);
+    HOLO_EXPECT(store.resolveColorVar("accent") == holo::Color::fromHex("#ff6a00"));
+    HOLO_EXPECT(store.resolveColorVar("brand-glow") == holo::Color::fromHex("#ff9933"));
+    HOLO_EXPECT(store.resolveColorVar("bg") == holo::Color::fromHex("#11111b"));
+    HOLO_EXPECT_NEAR(store.resolveLengthVar("radius", lenCtx), 14.0f, 0.001f);
+    HOLO_EXPECT_NEAR(store.resolveLengthVar("chip-gap", lenCtx), 6.5f, 0.001f);
+
+    const std::vector<std::string> colorNames = store.colorVarNames();
+    const std::vector<std::string> lengthNames = store.lengthVarNames();
+    HOLO_EXPECT(std::find(colorNames.begin(), colorNames.end(), "brand-glow") != colorNames.end());
+    HOLO_EXPECT(std::find(lengthNames.begin(), lengthNames.end(), "chip-gap") != lengthNames.end());
+    HOLO_EXPECT(store.exportThemeJson().find("\"brand-glow\"") != std::string::npos);
+
+    store.setColorVar("accent", "#00ff00");
+    HOLO_EXPECT(store.resolveColorVar("accent") == holo::Color::fromHex("#00ff00"));
+    store.resetUserVars();
+    HOLO_EXPECT(store.resolveColorVar("accent") == holo::Color::fromHex("#ff6a00"));
+
+    store.registerTheme(
+        "ember",
+        holo::ThemePreset{holo::Theme::Light}
+            .color("accent", "#e11d48"));
+    HOLO_EXPECT(store.theme() == holo::Theme::Light);
+    HOLO_EXPECT(store.resolveColorVar("accent") == holo::Color::fromHex("#e11d48"));
+    HOLO_EXPECT(store.resolveColorVar("bg") == holo::Color::fromHex("#f1f5f9"));
+
+    HOLO_EXPECT(store.unregisterTheme("ember"));
+    HOLO_EXPECT(!store.unregisterTheme("ember"));
+    HOLO_EXPECT(!store.hasTheme("ember"));
+    HOLO_EXPECT(store.activeCustomTheme().empty());
+    HOLO_EXPECT(store.resolveColorVar("accent") == holo::Color::fromHex("#2563eb"));
+
+    HOLO_EXPECT(store.setTheme("paper"));
+    store.setTheme(holo::Theme::Nord);
+    HOLO_EXPECT(store.activeCustomTheme().empty());
+    HOLO_EXPECT(store.theme() == holo::Theme::Nord);
+}
+
+HOLO_TEST(Context_CustomThemeFreeFunctions_RegisterAndSwitchThemes) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+
+    holo::registerTheme(
+        "sunset",
+        holo::ThemePreset{holo::Theme::Dark}
+            .color("accent", "#ff5e3a")
+            .length("radius", 18));
+    HOLO_EXPECT(holo::hasTheme("sunset"));
+    HOLO_EXPECT(holo::setTheme("sunset"));
+    HOLO_EXPECT(holo::activeCustomTheme() == "sunset");
+    HOLO_EXPECT(holo::customThemeNames().size() == 1u);
+
+    const holo::ComputedStyle resolved = ui.resolveStyle(
+        holo::style().background(holo::var("accent")).radius(holo::var("radius")));
+    HOLO_EXPECT(resolved.background.startColor == holo::Color::fromHex("#ff5e3a"));
+    HOLO_EXPECT_NEAR(resolved.radii.topLeft, 18.0f, 0.001f);
+
+    HOLO_EXPECT(holo::unregisterTheme("sunset"));
+    HOLO_EXPECT(!holo::hasTheme("sunset"));
+    HOLO_EXPECT(holo::activeCustomTheme().empty());
+    ui.endFrame();
+}
