@@ -103,4 +103,12 @@ private:
     uint32_t _brushHandle = 0;
     Kind _kind = Kind::Unset;
 };
+
+inline ColorSpec pick(bool condition, const ColorSpec& whenTrue, const ColorSpec& whenFalse) {
+    return condition ? whenTrue : whenFalse;
+}
+
+inline BrushSpec pickBrush(bool condition, const BrushSpec& whenTrue, const BrushSpec& whenFalse) {
+    return condition ? whenTrue : whenFalse;
+}
 }

@@ -1558,6 +1558,14 @@ Style Style::when(const StyleCondition& condition, const Style& matchingStyle) c
     return next;
 }
 
+Style Style::ifTrue(bool condition, const Style& matchingStyle) const {
+    return condition ? mergedWith(matchingStyle) : *this;
+}
+
+Style Style::ifTrue(bool condition, const Style& whenTrue, const Style& whenFalse) const {
+    return mergedWith(condition ? whenTrue : whenFalse);
+}
+
 Style Style::child(WidgetType targetWidget, const Style& nestedStyle) const {
     Style next = cloneMutated();
     next.mutableRare().childRules.push_back(ChildRule{targetWidget, std::make_shared<Style>(nestedStyle)});

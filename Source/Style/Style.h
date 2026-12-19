@@ -286,6 +286,8 @@ public:
     Style startingStyle(const Style& initialStyle) const;
 
     Style when(const StyleCondition& condition, const Style& matchingStyle) const;
+    Style ifTrue(bool condition, const Style& matchingStyle) const;
+    Style ifTrue(bool condition, const Style& whenTrue, const Style& whenFalse) const;
     Style child(WidgetType targetWidget, const Style& nestedStyle) const;
 
     Style translate(const Length& dx, const Length& dy) const;

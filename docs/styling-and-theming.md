@@ -63,6 +63,7 @@ Where `ColorSpec` is accepted, you can pass hex literals, `Color` values, comput
 - Color spaces: `hsl(24.0f, 95.0f, 52.0f, 1.0f)`, `oklch(0.72f, 0.19f, 45.0f, 1.0f)`
 - Operations: `colorMix(first, second, 0.5f)`, `withAlpha(colorSpec, 0.35f)`
 - Adaptive / variables: `lightDark("#111827", "#f8fafc")`, `var("accent")`
+- Conditional selection: `pick(condition, whenTrue, whenFalse)` (for mixing `Color`, hex, `lightDark(...)`, `withAlpha(...)`, and `var(...)` without ternary type mismatches) and `pickBrush(condition, whenTrue, whenFalse)` (for gradients vs. colors)
 
 ### Gradients (`Brush` & `BrushSpec`)
 Multi-stop linear, radial, and conic gradients are evaluated per-pixel on the GPU:
@@ -147,6 +148,16 @@ Multi-stop linear, radial, and conic gradients are evaluated per-pixel on the GP
 ### Interaction & Lifecycle Pseudo-Classes
 - `.hover(Style)` / `.active(Style)` / `.focus(Style)` / `.focusVisible(Style)` / `.disabled(Style)` / `.checked(Style)`
 - `.startingStyle(Style)` — initial style interpolated when a node first mounts (for entry fade/slide animations).
+
+### Conditional Merging (`.ifTrue(...)`)
+```cpp
+holo::style()
+    .padding(10, 14)
+    .color(holo::pick(isSelected, "#ffffff", holo::var("text")))
+    .ifTrue(isSelected, holo::style().background(holo::var("accent")))
+    .ifTrue(isActive, holo::style().borderColor(holo::var("accent")), holo::style().borderColor("#333333"));
+```
+Use `.ifTrue(bool, style)` / `.ifTrue(bool, whenTrue, whenFalse)` for runtime C++ booleans (`isSelected`, `isActive`, etc.) and `.when(StyleCondition, style)` for layout/state queries evaluated during resolution.
 
 ### Parent `:has()`, Container Queries & Reduced Motion (`.when(...)`)
 ```cpp

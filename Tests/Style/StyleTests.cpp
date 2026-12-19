@@ -392,3 +392,41 @@ HOLO_TEST(Style_ZoomBoxSizingInsetRingVisibilityAndOverflow_ResolveAndInheritCor
         eval);
     HOLO_EXPECT(ccShown.rare->visibilityMode == holo::VisibilityMode::Visible);
 }
+
+HOLO_TEST(PickPickBrushAndIfTrue_WhenMixedTokenTypesProvided_SelectExpectedValues) {
+    holo::Context ui;
+    ui.beginFrame(800.0f, 600.0f, 0.0f, 0.0f, false);
+    holo::setTheme(holo::Theme::Dark);
+    holo::setVar("text", "#d0d4dc");
+    holo::setVar("accent", "#ff6600");
+    holo::setVar("surface-elevated", "#1f2229");
+
+    const auto makeChipStyle = [](bool isSelected) {
+        return holo::style()
+            .color(holo::pick(isSelected, "#ffffff", holo::var("text")))
+            .background(holo::pickBrush(
+                isSelected,
+                holo::linearGradient(90.0f, "#ff6600", "#ff9933"),
+                holo::var("surface-elevated")))
+            .ifTrue(
+                isSelected,
+                holo::style().border(1.0f, holo::var("accent")),
+                holo::style().border(1.0f, "#333333"));
+    };
+
+    const holo::ComputedStyle selected = ui.resolveStyle(makeChipStyle(true));
+    HOLO_EXPECT(selected.textColor == holo::Color::fromHex("#ffffff"));
+    HOLO_EXPECT(selected.background.kind == holo::BrushKind::LinearGradient);
+    HOLO_EXPECT(selected.borderColor == holo::Color::fromHex("#ff6600"));
+
+    const holo::ComputedStyle unselected = ui.resolveStyle(makeChipStyle(false));
+    HOLO_EXPECT(unselected.textColor == holo::Color::fromHex("#d0d4dc"));
+    HOLO_EXPECT(unselected.background.kind == holo::BrushKind::Solid);
+    HOLO_EXPECT(unselected.background.startColor == holo::Color::fromHex("#1f2229"));
+    HOLO_EXPECT(unselected.borderColor == holo::Color::fromHex("#333333"));
+
+    const holo::Style baseOnly = holo::style().opacity(1.0f).ifTrue(false, holo::style().opacity(0.25f));
+    const holo::ComputedStyle baseResolved = ui.resolveStyle(baseOnly);
+    HOLO_EXPECT_NEAR(baseResolved.opacity, 1.0f, 0.001f);
+    ui.endFrame();
+}

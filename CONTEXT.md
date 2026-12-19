@@ -180,7 +180,7 @@ ui.endFrame();
 - Variables: `var("gap")`, `var("padding")`, `var("radius")`
 
 ### Colors & Brushes
-- Colors: `"#rrggbb"`, `"#rrggbbaa"`, `Color(r,g,b,a)`, `rgb(r,g,b)`, `rgba(r,g,b,a)`, `hsl(h,s,l,a)`, `oklch(l,c,h,a)`, `colorMix(a,b,t)`, `withAlpha(c,a)`, `lightDark(light, dark)`, `var("accent")`
+- Colors: `"#rrggbb"`, `"#rrggbbaa"`, `Color(r,g,b,a)`, `rgb(r,g,b)`, `rgba(r,g,b,a)`, `hsl(h,s,l,a)`, `oklch(l,c,h,a)`, `colorMix(a,b,t)`, `withAlpha(c,a)`, `lightDark(light, dark)`, `var("accent")`, `pick(cond, t, f)`, `pickBrush(cond, t, f)`
 - Theme vars: `"bg"`, `"surface"`, `"surface-elevated"`, `"text"`, `"text-muted"`, `"border"`, `"accent"`, `"accent-hover"`, `"danger"`, `"success"`, `"warning"`, `"info"`, `"radius"`, `"gap"`, `"padding"`
 - Gradients (`Brush`): `linearGradient(...)`, `radialGradient(...)`, `conicGradient(...)`, `repeatingLinearGradient(...)`, `repeatingRadialGradient(...)`
 
@@ -196,7 +196,7 @@ ui.endFrame();
 - **Positioning**: `.position(Relative|Absolute|Sticky)`, `.sticky()`, `.top()`, `.right()`, `.bottom()`, `.left()`, `.inset()`, `.insetInline()`, `.insetBlock()`, `.zIndex()`, `.anchorName("name")`, `.positionAnchor("name")`, `.positionArea(yAlign, xAlign)`, `.visible(bool)`, `.visibility(Visible|Hidden)`, `.windowDragRegion(bool)`
 - **Scroll & Interaction**: `.overflow(Visible|Hidden|Scroll)`, `.overflowX()`, `.overflowY()`, `.smoothScroll(bool)`, `.scrollSnap(None|X|Y|Both)`, `.scrollSnapAlign()`, `.scrollMargin()`, `.scrollPadding()`, `.overscrollContain(bool)`, `.scrollbarWidth(px)`, `.scrollbarColor(c)`, `.scrollbarGutterStable(bool)`, `.cursor(Default|Pointer|Text|Grab|NotAllowed)`, `.pointerEvents(bool)`, `.userSelect(bool)`
 - **Typography**: `.font(family)`, `.fontSize()`, `.fontWeight(w)`, `.fontStyle(Italic)`, `.lineHeight(mult)`, `.letterSpacing()`, `.wordSpacing()`, `.textIndent()`, `.textAlign()`, `.textDecoration(Underline|LineThrough)`, `.textDecorationColor(c)`, `.textDecorationStyle(Solid|Dashed|Dotted|Wavy)`, `.underlineOffset()`, `.decorationThickness()`, `.textBoxTrim(bool)`, `.textTransform(Uppercase|Lowercase|Capitalize)`, `.tabularNums(bool)`, `.ligatures(bool)`, `.kerning(bool)`, `.whiteSpace(Normal|Nowrap|Pre|PreWrap)`, `.textGradient(brush)`, `.ellipsis(bool)`, `.lineClamp(n)`, `.textBalance(bool)`, `.textWrap(bool)`
-- **States & Rules**: `.hover(s)`, `.active(s)`, `.focus(s)`, `.focusVisible(s)`, `.disabled(s)`, `.checked(s)`, `.startingStyle(s)`, `.when(cond, s)`, `.child(WidgetType, s)`
+- **States & Rules**: `.hover(s)`, `.active(s)`, `.focus(s)`, `.focusVisible(s)`, `.disabled(s)`, `.checked(s)`, `.startingStyle(s)`, `.ifTrue(cond, s)`, `.ifTrue(cond, t, f)`, `.when(cond, s)`, `.child(WidgetType, s)`
   - `cond`: `hasFocusedChild`, `hasHoveredChild`, `hasActiveChild`, `reducedMotion`, `widthBelow(px)`, `widthAbove(px)`, `heightBelow(px)`, `heightAbove(px)`, `notWhen(cond)`
 - **Motion & Transforms**: `.translate(dx, dy)`, `.translateX(dx)`, `.translateY(dy)`, `.scale(f | x,y)`, `.scaleX(f)`, `.scaleY(f)`, `.rotate(deg)`, `.rotateX(deg)`, `.rotateY(deg)`, `.skew(dx, dy)`, `.perspective(px)`, `.origin(align)`, `.transition(prop?, dur, curve)`, `.transitionDelay(s)`, `.stagger(s)`, `.layoutTransition(dur, curve)`, `.viewTransition("name")`, `.animation(keyframes, dur, iters, curve)`, `.animationDelay(s)`, `.animationDirection(Normal|Reverse|Alternate|AlternateReverse)`, `.animationFillMode(None|Forwards|Backwards|Both)`, `.scrollDriven(keyframes, range)`
 
