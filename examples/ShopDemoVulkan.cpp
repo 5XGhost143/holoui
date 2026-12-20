@@ -492,6 +492,7 @@ int runWin32VulkanShop(bool smokeTest) {
 
     int exitCode = 0;
     int frames = 0;
+    int dirtyFrames = 2;
     int cachedW = static_cast<int>(vk.extent.width);
     int cachedH = static_cast<int>(vk.extent.height);
     uint32_t frameSlot = 0;
@@ -499,11 +500,26 @@ int runWin32VulkanShop(bool smokeTest) {
     auto prevTime = std::chrono::steady_clock::now();
 
     while (state.running) {
-        if (!holo_shop::pumpWin32Messages(state)) {
+        bool hadEvents = false;
+        if (!holo_shop::pumpWin32Messages(state, &hadEvents)) {
             break;
         }
+        if (hadEvents) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
         if (state.isMinimized) {
-            Sleep(10);
+            holo_shop::waitForShopActivity(state);
+            continue;
+        }
+        if (swapchainDirty || state.width != cachedW || state.height != cachedH ||
+            vk.swapchain == VK_NULL_HANDLE) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
+        if (!smokeTest && dirtyFrames <= 0 && !ui.needsRedraw()) {
+            if (holo_shop::waitForShopActivity(state)) {
+                dirtyFrames = std::max(dirtyFrames, 2);
+            }
+            prevTime = std::chrono::steady_clock::now();
             continue;
         }
         if (swapchainDirty || state.width != cachedW || state.height != cachedH ||
@@ -599,6 +615,12 @@ int runWin32VulkanShop(bool smokeTest) {
 
         frameSlot = (frameSlot + 1) % kFramesInFlight;
         frames += 1;
+        if (dirtyFrames > 0) {
+            dirtyFrames -= 1;
+        }
+        if (ui.needsRedraw()) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
         if (smokeTest && frames >= 2) {
             break;
         }

@@ -1,27 +1,31 @@
 # HoloUI
 
-Zero-dependency C++20 UI library for game engines, tools, and desktop apps. A full GPU app with swapchain, DPI scaling, gradients, multi-layer shadows, and smooth transitions runs in about 20 MB of RAM.
+Simple C++20 UI library with no required dependencies. A full GPU app runs in about 20 MB of RAM.
 
 ![HoloUI Demo](docs/assets/demo.gif)
 
+Real numbers for `HoloShopDemoD3D11.exe` in Windows Task Manager (idle, with Live DevTools on):
+
+| RAM | CPU | GPU | Power |
+| :--- | :--- | :--- | :--- |
+| 25 MB | 0.2% | 0% | Very low |
+
 ## Why HoloUI?
 
-Game and tool developers often have to choose between two options:
+* **Dear ImGui** is great for debug menus. It is harder for nice HUDs, Flexbox layouts, shadows, and animations.
+* **RmlUi, Electron, and WebViews** give you modern styling. They also need HTML/CSS/JS or a lot of RAM.
 
-* **Dear ImGui** is great for debug menus and tools. It is hard to build polished HUDs, Flexbox layouts, shadows, gradients, and smooth animations with it.
-* **RmlUi, Electron, and WebViews** give you modern styling and layout. They also add HTML/CSS/JS overhead or use hundreds of MB of RAM.
+HoloUI sits in the middle. You write simple C++20 code. It gives you Flexbox, gradients, shadows, and smooth animations in one small library.
 
-HoloUI sits in the middle. You write simple immediate-mode C++20 code. Under the hood, HoloUI uses a retained Flexbox and Grid layout engine, a fluent `holo::Style` builder, and one analytical SDF shader per quad. There is no DOM, no script VM, and no required third-party library.
+## Highlights
 
-## Key Highlights
+* **Low RAM**: A full desktop app with swapchain, DPI scaling, gradients, shadows, and transitions uses about 20 MB of RAM.
+* **No dependencies**: The core (`holo::HoloUI`) needs only C++20. Fonts, images, SVGs, and layout are built in.
+* **Easy styling**: Use `holo::Style()` for Flexbox, gradients, shadows, themes, and animations (`.transition()`, `.hover()`, `.active()`).
+* **Works with any engine**: Use the D3D11 backend with `setPreserveHostState(true)`, the Vulkan backend, or build your own renderer for DX12, OpenGL, or WebGPU.
+* **DevTools and AI support**: Live DevTools are built in. [`CONTEXT.md`](CONTEXT.md) helps AI coding assistants use the API.
 
-* **About 20 MB RAM**: Warm frame memory (`FrameArena`), layout reuse, and batched GPU buffers keep RAM low and stable.
-* **Zero dependencies**: The pure C++20 core (`holo::HoloUI`) includes font loading, text shaping, image decoders, SVG paths, and layout.
-* **Modern styling and motion**: Use the fluent `holo::Style()` builder with Flexbox, linear and radial gradients, multi-layer shadows, theme variables, named custom themes, DPI scaling, and smooth transitions (`.transition()`, `.hover()`, `.active()`).
-* **Decoupled rendering**: Use the built-in `D3D11Backend` with `setPreserveHostState(true)` in an existing engine. Use the optional `VulkanBackend`. Or connect your own renderer for Vulkan, DX12, OpenGL, or WebGPU.
-* **Live DevTools and AI support**: Use the built-in inspector and live debugger. Share [`CONTEXT.md`](CONTEXT.md) with AI coding assistants so they know the real API.
-
-## Quick Taste
+## Quick Example
 
 ```cpp
 #include "HoloUI.h"
@@ -36,7 +40,7 @@ float volume = 0.72f;
 
 ui.beginFrame(fbW, fbH, mouseX, mouseY, leftMouseDown, dt);
 
-const holo::Style cardStyle = holo::Style()
+const holo::Style card = holo::Style()
     .centerInParent()
     .width(360)
     .padding(24)
@@ -48,22 +52,21 @@ const holo::Style cardStyle = holo::Style()
     .shadow(0.0f, 16.0f, 36.0f, holo::Color::rgba(0, 0, 0, 0.45f))
     .shadowLayer(0.0f, 2.0f, 8.0f, holo::Color::rgba(0, 0, 0, 0.25f));
 
-const holo::Style applyStyle = holo::Style()
+const holo::Style btn = holo::Style()
     .height(38)
     .padding(0, 18)
     .radius(8)
     .background(holo::var("accent"))
     .color("#ffffff")
-    .borderWidth(0.0f)
     .transition(0.16f, holo::EaseOut)
     .hover(holo::Style().background(holo::var("accent-hover")))
     .active(holo::Style().scale(0.98f));
 
-holo::box(cardStyle);
+holo::box(card);
     holo::text("Audio Settings", holo::Style().fontSize(18).fontWeight(700));
     holo::slider("Master Volume", volume, 0.0f, 1.0f);
-    if (holo::button("Apply", applyStyle)) {
-        holo::toastSuccess("Saved", "Audio settings updated.");
+    if (holo::button("Apply", btn)) {
+        holo::toastSuccess("Saved", "Settings updated.");
     }
 holo::end();
 
@@ -74,7 +77,7 @@ ui.endFrame();
 
 ### CMake
 
-When you add HoloUI as a subproject, it builds only the pure C++20 core (`holo::HoloUI`). Turn on the optional backends you want:
+Add HoloUI to your project. Turn on the backends you need:
 
 ```cmake
 set(HOLO_BUILD_ADAPTERS ON CACHE BOOL "" FORCE)
@@ -86,13 +89,13 @@ add_subdirectory(external/holoui)
 target_link_libraries(YourApp PRIVATE holo::HoloD3D11)
 ```
 
-CMake targets:
-* `holo::HoloUI`: pure C++20 core with layout, styling, widgets, text, and `RenderPlanner`
-* `holo::HoloD3D11`: optional Direct3D 11 backend for Windows
-* `holo::HoloVulkan`: optional Vulkan backend
-* `holo::HoloBackends`: interface target with the core and all enabled backends
+Targets:
+* `holo::HoloUI`: core library
+* `holo::HoloD3D11`: Direct3D 11 backend (Windows)
+* `holo::HoloVulkan`: Vulkan backend
+* `holo::HoloBackends`: core plus all enabled backends
 
-### Existing D3D11 Engine
+### D3D11 in Your Engine
 
 ```cpp
 holo::D3D11Backend backend(ui, existingDevice, existingContext);
@@ -102,9 +105,9 @@ existingContext->OMSetRenderTargets(1, &existingRtv, nullptr);
 backend.render();
 ```
 
-### Custom Renderer (Vulkan, DX12, OpenGL, WebGPU)
+### Your Own Renderer
 
-Link only `holo::HoloUI`. After `ui.endFrame()`, build a `RenderPlan`:
+Link only `holo::HoloUI`. Build a `RenderPlan` after `ui.endFrame()`:
 
 ```cpp
 holo::RenderPlannerOptions options;
@@ -115,7 +118,7 @@ holo::RenderPlan plan;
 holo::RenderPlanner::build(ui.drawList(), ui.fontAtlas(), ui.viewportSize(), options, plan);
 ```
 
-Upload `plan.atlasPixelsR8` when `plan.atlasRevision` changes. Upload `plan.uiVertices` and `plan.uiIndices`. Then run each step in `plan.steps`. See [`docs/backends.md`](docs/backends.md) for the full guide.
+See [`docs/backends.md`](docs/backends.md) for the full guide.
 
 ## Documentation
 

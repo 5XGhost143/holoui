@@ -392,23 +392,25 @@ void LiveDebugBridge::setFrameCaptureCallback(FrameCaptureCallback cb) {
     _frameCapture = std::move(cb);
 }
 
-void LiveDebugBridge::tick(Context& ctx, DevToolsState& state) {
+bool LiveDebugBridge::tick(Context& ctx, DevToolsState& state) {
     if (!ctx.uiDevMode()) {
-        return;
+        return false;
     }
+    bool commandApplied = false;
     if (isHttpRunning()) {
-        serveHttpClients(ctx, state);
+        commandApplied = serveHttpClients(ctx, state);
     }
     if (!_jsonDir.empty()) {
         writeLiveFiles(ctx, state);
     }
+    return commandApplied;
 }
 
 void LiveDebugBridge::writeLiveFiles(Context& ctx, const DevToolsState& state) {
     const auto now = std::chrono::steady_clock::now();
     const uint64_t currentHash = ctx.drawList().frameHash();
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - _lastWriteTime).count();
-    if (_lastWrittenHash != 0 && currentHash == _lastWrittenHash && elapsedMs < _minIntervalMs * 4) {
+    if (_lastWrittenHash != 0 && currentHash == _lastWrittenHash) {
         return;
     }
     if (_lastWrittenHash != 0 && elapsedMs < _minIntervalMs) {
@@ -504,7 +506,8 @@ void LiveDebugBridge::applyCommandJson(std::string_view body, Context& ctx, DevT
     }
 }
 
-void LiveDebugBridge::serveHttpClients(Context& ctx, DevToolsState& state) {
+bool LiveDebugBridge::serveHttpClients(Context& ctx, DevToolsState& state) {
+    bool commandApplied = false;
     for (int iter = 0; iter < 16; iter++) {
 #if defined(_WIN32)
         const std::uintptr_t client = winSock().acceptSocket(_listenSocket, nullptr, nullptr);
@@ -642,6 +645,7 @@ void LiveDebugBridge::serveHttpClients(Context& ctx, DevToolsState& state) {
                     ? reqView.substr(bodyPos + 4)
                     : std::string_view();
                 applyCommandJson(body, ctx, state);
+                commandApplied = true;
                 sendHttpResponse(client, 200, "application/json", "{\"applied\":true}");
             } else {
                 sendHttpResponse(client, 404, "application/json", "{\"error\":\"not_found\"}");
@@ -654,5 +658,6 @@ void LiveDebugBridge::serveHttpClients(Context& ctx, DevToolsState& state) {
         ::close(static_cast<int>(client));
 #endif
     }
+    return commandApplied;
 }
 }

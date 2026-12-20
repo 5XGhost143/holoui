@@ -46,12 +46,12 @@ public:
     std::string_view liveJsonDirectory() const;
     void setFrameCaptureCallback(FrameCaptureCallback cb);
 
-    void tick(Context& ctx, DevToolsState& state);
+    bool tick(Context& ctx, DevToolsState& state);
 
 private:
     void applyCommandJson(std::string_view body, Context& ctx, DevToolsState& state);
     void writeLiveFiles(Context& ctx, const DevToolsState& state);
-    void serveHttpClients(Context& ctx, DevToolsState& state);
+    bool serveHttpClients(Context& ctx, DevToolsState& state);
 
     std::uintptr_t _listenSocket = ~static_cast<std::uintptr_t>(0);
 #if defined(_WIN32)

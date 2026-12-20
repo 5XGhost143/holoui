@@ -34,6 +34,7 @@ public:
         bool reducedMotion = false);
     bool applyActiveSizeOverrides(std::span<LayoutNode> nodes) const;
     void reapplyVisualValues(std::span<LayoutNode> nodes);
+    bool hasActiveAnimations() const;
 
 private:
     struct AnimatableValues {
@@ -141,5 +142,6 @@ private:
     FlatMap<uint64_t, NodeMotionState> _states;
     FlatMap<uint64_t, ViewTransitionSnapshot> _viewTransitions;
     FrameArena _motionArena{8192};
+    bool _hasActiveAnimations = false;
 };
 }

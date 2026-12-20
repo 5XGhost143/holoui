@@ -281,6 +281,7 @@ void MotionEngine::stepImpl(
     if (_motionArena.bytesUsed() > 0) {
         _motionArena.reset();
     }
+    _hasActiveAnimations = false;
     for (size_t i = 0; i < nodes.size(); i++) {
         LayoutNode& node = nodes[i];
         if (node.stableKey == 0) {
@@ -468,6 +469,17 @@ void MotionEngine::stepImpl(
 
         state.postStepVisuals = extractValues(node.computed);
         state.hasPostStepVisuals = true;
+        if (state.backgroundTrack.active ||
+            state.textColorTrack.active ||
+            state.borderColorTrack.active ||
+            state.opacityTrack.active ||
+            state.transformTrack.active ||
+            state.radiusTrack.active ||
+            state.widthTrack.active ||
+            state.heightTrack.active ||
+            state.layoutTrack.active) {
+            _hasActiveAnimations = true;
+        }
     }
 
     if (!_states.empty()) {
@@ -892,6 +904,7 @@ void MotionEngine::applyKeyframeAnimation(
         };
 
         if (elapsedBefore < delay) {
+            _hasActiveAnimations = true;
             if (fill != AnimationFillMode::Backwards && fill != AnimationFillMode::Both) {
                 return;
             }
@@ -899,6 +912,7 @@ void MotionEngine::applyKeyframeAnimation(
         } else {
             const float activeElapsed = elapsedBefore - delay;
             if (anim.iterations == Infinite) {
+                _hasActiveAnimations = true;
                 const int iterIdx = static_cast<int>(std::floor(activeElapsed / anim.durationSeconds));
                 const float rawU = std::fmod(activeElapsed, anim.durationSeconds) / anim.durationSeconds;
                 progress = mapDirection(rawU, iterIdx);
@@ -911,6 +925,7 @@ void MotionEngine::applyKeyframeAnimation(
                     }
                     progress = mapDirection(1.0f, iters - 1);
                 } else {
+                    _hasActiveAnimations = true;
                     const int iterIdx = static_cast<int>(std::floor(activeElapsed / anim.durationSeconds));
                     const float rawU = std::fmod(activeElapsed, anim.durationSeconds) / anim.durationSeconds;
                     progress = mapDirection(rawU, iterIdx);
@@ -978,5 +993,9 @@ void MotionEngine::applyKeyframeAnimation(
     if ((r1 != nullptr && r1->rotateDegrees.has_value()) || (r2 != nullptr && r2->rotateDegrees.has_value())) {
         ioComputed.rotateDegrees = lerpScalar(compA.rotateDegrees, compB.rotateDegrees, localT);
     }
+}
+
+bool MotionEngine::hasActiveAnimations() const {
+    return _hasActiveAnimations;
 }
 }

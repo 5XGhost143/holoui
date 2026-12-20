@@ -662,3 +662,40 @@ HOLO_TEST(Win32Accessibility_UiaGetObjectReturnsProvider) {
     DestroyWindow(msgHwnd);
 }
 #endif
+
+HOLO_TEST(ContextNeedsRedraw_ReflectsIdleToastsAndActiveTransitions) {
+    holo::Context ui;
+    auto runFrame = [&](float mx, float my, float dt) {
+        ui.beginFrame(400.0f, 300.0f, mx, my, false, dt);
+        holo::button(
+            "IdleBtn",
+            holo::style()
+                .width(120)
+                .height(40)
+                .background("#202028")
+                .transition(0.2f, holo::EaseOut)
+                .hover(holo::style().background("#ff6a00")));
+        ui.endFrame();
+    };
+
+    runFrame(300.0f, 250.0f, 0.016f);
+    runFrame(300.0f, 250.0f, 0.016f);
+    HOLO_EXPECT(!ui.needsRedraw());
+
+    runFrame(20.0f, 20.0f, 0.016f);
+    runFrame(20.0f, 20.0f, 0.016f);
+    HOLO_EXPECT(ui.needsRedraw());
+
+    for (int i = 0; i < 20; i++) {
+        runFrame(20.0f, 20.0f, 0.05f);
+    }
+    HOLO_EXPECT(!ui.needsRedraw());
+
+    holo::toastInfo("Notice", "Short toast", 0.2f);
+    runFrame(20.0f, 20.0f, 0.05f);
+    HOLO_EXPECT(ui.needsRedraw());
+    for (int i = 0; i < 6; i++) {
+        runFrame(20.0f, 20.0f, 0.05f);
+    }
+    HOLO_EXPECT(!ui.needsRedraw());
+}

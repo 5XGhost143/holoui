@@ -418,6 +418,7 @@ public:
     Vec2 viewportSize() const;
     Vec2 framebufferSize() const;
     CursorKind activeCursor() const;
+    bool needsRedraw() const;
 
     InputView input() const;
     DrawList& drawList();
@@ -580,6 +581,7 @@ private:
     uint32_t _topmostOccluderAtMouse = 0;
     bool _focusVisible = false;
     bool _clickedFocusThisFrame = false;
+    bool _hasActiveSmoothScroll = false;
     uint32_t _rootChildCounter = 0;
     CursorKind _activeCursor = CursorKind::Default;
 

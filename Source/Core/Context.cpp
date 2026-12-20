@@ -2025,6 +2025,14 @@ CursorKind Context::activeCursor() const {
     return _activeCursor;
 }
 
+bool Context::needsRedraw() const {
+    return _motion.hasActiveAnimations() ||
+        !_toasts.empty() ||
+        _hasActiveSmoothScroll ||
+        _dragDrop.active ||
+        !_pendingAccessibleActions.empty();
+}
+
 InputView Context::input() const {
     return InputView(_input);
 }
@@ -2275,6 +2283,7 @@ void Context::finalizeLayoutAndEmit() {
     const Vec2 scrollDelta = _input.scrollDelta();
     bool scrollHandled = false;
     bool needsRecompute = liveHoverChanged;
+    _hasActiveSmoothScroll = false;
 
     if (_layout.hasScrollNodes() || !_scrollStates.empty()) {
         bool scrollOccludedAbove = false;
@@ -2430,6 +2439,9 @@ void Context::finalizeLayoutAndEmit() {
                     }
                     if (std::fabs(state.target.y - state.current.y) < kScrollSnapEpsilon) {
                         state.current.y = state.target.y;
+                    }
+                    if (state.current != state.target) {
+                        _hasActiveSmoothScroll = true;
                     }
                 } else {
                     state.current = state.target;

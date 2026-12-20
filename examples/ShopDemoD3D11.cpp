@@ -196,15 +196,30 @@ int runWin32D3D11Shop(bool smokeTest, const char* capturePath, int overrideW, in
 
     int exitCode = 0;
     int frames = 0;
+    int dirtyFrames = 2;
     int cachedW = static_cast<int>(scDesc.BufferDesc.Width);
     int cachedH = static_cast<int>(scDesc.BufferDesc.Height);
     auto prevTime = std::chrono::steady_clock::now();
     while (state.running) {
-        if (!holo_shop::pumpWin32Messages(state)) {
+        bool hadEvents = false;
+        if (!holo_shop::pumpWin32Messages(state, &hadEvents)) {
             break;
         }
+        if (hadEvents) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
         if (state.isMinimized) {
-            Sleep(10);
+            holo_shop::waitForShopActivity(state);
+            continue;
+        }
+        if (state.width != cachedW || state.height != cachedH) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
+        if (!headlessMode && dirtyFrames <= 0 && !ui.needsRedraw()) {
+            if (holo_shop::waitForShopActivity(state)) {
+                dirtyFrames = std::max(dirtyFrames, 2);
+            }
+            prevTime = std::chrono::steady_clock::now();
             continue;
         }
         if (state.width != cachedW || state.height != cachedH) {
@@ -234,6 +249,12 @@ int runWin32D3D11Shop(bool smokeTest, const char* capturePath, int overrideW, in
         backend.render();
 
         frames += 1;
+        if (dirtyFrames > 0) {
+            dirtyFrames -= 1;
+        }
+        if (ui.needsRedraw()) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
         if (capturePath != nullptr && frames >= 2) {
             std::vector<uint8_t> rgba;
             int capW = 0;

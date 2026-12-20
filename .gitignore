@@ -2,6 +2,9 @@ Build/
 build/
 BuildCore/
 .holo_debug/
+.holo_debug*/
+snapshot.json
+diff.json
 CMakeFiles/
 CMakeCache.txt
 .vs/

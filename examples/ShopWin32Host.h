@@ -258,9 +258,11 @@ inline bool createShopWin32Window(
     return true;
 }
 
-inline bool pumpWin32Messages(ShopState& state) {
+inline bool pumpWin32Messages(ShopState& state, bool* outHadEvents = nullptr) {
+    bool hadEvents = false;
     MSG msg{};
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        hadEvents = true;
         if (msg.message == WM_QUIT) {
             state.running = false;
         }
@@ -285,9 +287,23 @@ inline bool pumpWin32Messages(ShopState& state) {
             SetWindowPos(hwnd, nullptr, 0, 0, reqW, reqH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             dbg.simulatedWidth = 0;
             dbg.simulatedHeight = 0;
+            hadEvents = true;
         }
     }
+    if (outHadEvents != nullptr) {
+        *outHadEvents = hadEvents;
+    }
     return state.running;
+}
+
+inline bool waitForShopActivity(ShopState& state) {
+    holo::LiveDebugBridge* bridge = state.ui != nullptr ? state.ui->liveDebugBridge() : nullptr;
+    const DWORD waitMs = (bridge != nullptr && bridge->isHttpRunning()) ? 50u : INFINITE;
+    const DWORD result = MsgWaitForMultipleObjects(0, nullptr, FALSE, waitMs, QS_ALLINPUT);
+    if (result == WAIT_TIMEOUT && bridge != nullptr && state.ui != nullptr) {
+        return bridge->tick(*state.ui, state.ui->devToolsState());
+    }
+    return result != WAIT_TIMEOUT;
 }
 
 inline void configureShopContext(
