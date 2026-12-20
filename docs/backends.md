@@ -30,6 +30,26 @@ backend.render();
 ```
 Constructing `D3D11Backend` automatically wires `Context::setTextureCallbacks` so `holo::image(path)` and `loadImage()` upload straight to D3D11 `ID3D11ShaderResourceView` textures.
 
+### Embedding Into an Existing D3D11 Pipeline
+```cpp
+holo::Context ui;
+ui.loadSystemDefaultFont();
+ui.setScaleMode(holo::ScaleMode::DpiAware);
+
+holo::D3D11Backend backend(ui, existingDevice, existingContext);
+backend.setPreserveHostState(true);
+
+ui.beginFrame(fbW, fbH, mouseX, mouseY, leftDown, dt);
+holo::box(holo::style().centerInParent().padding(16).radius(10).background(holo::Color::rgba(20, 20, 28, 0.9f)));
+    holo::text("Overlay Ready", holo::style().color("#ffffff"));
+holo::end();
+ui.endFrame();
+
+existingContext->OMSetRenderTargets(1, &existingRtv, nullptr);
+backend.render();
+```
+With `setPreserveHostState(true)`, HoloUI saves and restores IA, VS, PS, SRVs/Samplers (`0..1`), Blend, Rasterizer, DepthStencil, Viewport, and Scissor around `backend.render()`.
+
 ### Key Methods
 - `bool isValid() const` — true if shaders, states, and default 1x1 white texture initialized cleanly.
 - `void render(ID3D11DeviceContext* overrideContext = nullptr)` — synchronizes font atlas R8 texture, uploads UI vertices/indices cleanly, resolves offscreen filter/backdrop passes via `RenderPlanner`, and draws onto the currently bound RTV (preserving and restoring host pipeline/SRV/sampler state when `setPreserveHostState(true)` is enabled).

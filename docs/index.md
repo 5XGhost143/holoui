@@ -147,6 +147,24 @@ void drawSettingsPanel(
 
 ---
 
+### Quick Cheat-Sheet (Most Common Calls)
+
+| Task | Call |
+| --- | --- |
+| Frame lifecycle | `ui.beginFrame(fbW, fbH, mouseX, mouseY, mouseDown, dt)` ... `ui.endFrame()` |
+| Input forwarding | `ui.setMouseButton(...)`, `ui.addScroll(...)`, `ui.setKey(...)`, `ui.addTextInput(...)` |
+| Read-only input | `const holo::InputView in = ui.input();` |
+| Containers | `holo::box(style)` ... `holo::end()`, `holo::window(title, style)` ... `holo::end()` |
+| Core widgets | `holo::text(str, style)`, `holo::button(label, style)`, `holo::textInput(hint, value, style)` |
+| Colors | `holo::Color::fromHex("#ff6a00")`, `holo::Color::rgba(255, 106, 0, 0.8f)`, `holo::rgba(...)` |
+| Layout & spacing | `.size(w, h)`, `.padding(...)`, `.gap(...)`, `.flex(holo::Row\|Column)`, `.align(holo::Center)`, `.justify(holo::Center)` |
+| Positioning | `.position(holo::Absolute)`, `.centerInParent()`, `.anchorInParent(vert, horiz)`, `.left(...)`, `.top(...)` |
+| Surface & shape | `.background(...)`, `.color(...)`, `.radius(px)`, `.border(w, col)`, `.opacity(0..1)` |
+| Theming | `ui.setTheme(holo::Theme::Dark)`, `ui.registerTheme("name", preset)`, `ui.setVar("accent", "#ff6a00")` |
+| D3D11 overlay | `backend.setPreserveHostState(true); backend.render();` |
+
+---
+
 ## Guide Index
 
 | Guide | Topics Covered |

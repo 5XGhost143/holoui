@@ -110,6 +110,21 @@ Transform2D computeNodeLocalTransform(const LayoutNode& node) {
     return xform;
 }
 
+float computeTextOffsetY(const LayoutNode& node, float measuredHeight) {
+    if (node.computed.alignItems == AlignMode::Center) {
+        return std::max(0.0f, (node.contentBox.height - measuredHeight) * 0.5f);
+    }
+    if (node.computed.alignItems == AlignMode::End) {
+        return std::max(0.0f, node.contentBox.height - measuredHeight);
+    }
+    if (node.widgetType == WidgetType::TextInput &&
+        !node.a11y.multiLine &&
+        node.computed.alignItems == AlignMode::Stretch) {
+        return std::max(0.0f, (node.contentBox.height - measuredHeight) * 0.5f);
+    }
+    return 0.0f;
+}
+
 bool isHitOccluderNode(const LayoutNode& node) {
     if (node.flags.disabled ||
         !node.computed.visible ||
@@ -2010,8 +2025,8 @@ CursorKind Context::activeCursor() const {
     return _activeCursor;
 }
 
-const InputState& Context::input() const {
-    return _input;
+InputView Context::input() const {
+    return InputView(_input);
 }
 
 DrawList& Context::drawList() {
@@ -2803,7 +2818,8 @@ void Context::emitLayoutNode(NodeId id) {
                     current.selectionStartByte,
                     current.selectionEndByte);
                 const float originX = current.contentBox.x - current.scrollOffset.x;
-                const float originY = current.contentBox.y - current.scrollOffset.y;
+                const float selOffsetY = computeTextOffsetY(current, selLayout.measuredSize.y);
+                const float originY = current.contentBox.y + selOffsetY - current.scrollOffset.y;
                 for (const Rect& r : rects) {
                     const Rect worldRect(originX + r.x, originY + r.y, r.width, r.height);
                     const Rect clipped = current.contentBox.intersect(worldRect);
@@ -2854,9 +2870,10 @@ void Context::emitLayoutNode(NodeId id) {
                 _fontAtlas,
                 current.richSpans,
                 current.contentBox.width);
+            const float richOffsetY = computeTextOffsetY(current, rich.measuredSize.y);
             const Vec2 origin(
                 current.contentBox.x - current.scrollOffset.x,
-                current.contentBox.y - current.scrollOffset.y);
+                current.contentBox.y + richOffsetY - current.scrollOffset.y);
             for (const RichTextRun& run : rich.runs) {
                 TextStyle runStyle = run.style;
                 runStyle.color = runStyle.color.withOpacity(localOpacity);
@@ -2882,11 +2899,17 @@ void Context::emitLayoutNode(NodeId id) {
             TextStyle textStyle = current.computed.toTextStyle();
             textStyle.color = current.computed.textColor.withOpacity(localOpacity);
             textStyle.textShadow.color = rare->textShadow.color.withOpacity(localOpacity);
-            drawText(
+            const TextLayoutResult& textLayout = resolveTextLayout(
                 current.textContent,
-                Vec2(current.contentBox.x - current.scrollOffset.x, current.contentBox.y - current.scrollOffset.y),
                 textStyle,
                 current.contentBox.width);
+            const float textOffsetY = computeTextOffsetY(current, textLayout.measuredSize.y);
+            _drawList.addTextLayout(
+                textLayout,
+                Vec2(
+                    current.contentBox.x - current.scrollOffset.x,
+                    current.contentBox.y + textOffsetY - current.scrollOffset.y),
+                textStyle);
         }
 
         if (current.overlay == NodeVisualOverlay::Caret) {

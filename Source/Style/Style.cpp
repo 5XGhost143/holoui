@@ -1921,6 +1921,14 @@ Style Style::positionArea(AlignMode vertical, AlignMode horizontal) const {
     return next;
 }
 
+Style Style::centerInParent() const {
+    return position(PositionMode::Absolute).alignSelf(AlignMode::Center).justifySelf(AlignMode::Center);
+}
+
+Style Style::anchorInParent(AlignMode vertical, AlignMode horizontal) const {
+    return position(PositionMode::Absolute).alignSelf(vertical).justifySelf(horizontal);
+}
+
 Style Style::visible(bool isVisibleValue) const {
     Style next = cloneMutated();
     next._visible = isVisibleValue;

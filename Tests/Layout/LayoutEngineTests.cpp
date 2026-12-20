@@ -704,3 +704,42 @@ HOLO_TEST(Layout_BoxSizingContentBoxFlexReverseColRowSpanJustifySelfAndOverflowA
     HOLO_EXPECT(foundPlaceEnd);
     HOLO_EXPECT(foundOverflowAxes);
 }
+
+HOLO_TEST(Layout_AbsoluteCenterAndAnchorInParent_PlaceChildrenAndHonorExplicitOffsets) {
+    holo::Context ui;
+    ui.beginFrame(400.0f, 300.0f, 0.0f, 0.0f, false);
+    holo::box(holo::style().size(400, 300));
+    holo::box(holo::style().size(100, 60).centerInParent());
+    holo::end();
+    holo::box(holo::style()
+        .size(80, 40)
+        .margin(0, 12, 16, 0)
+        .anchorInParent(holo::AlignMode::End, holo::AlignMode::End));
+    holo::end();
+    holo::box(holo::style().size(50, 30).centerInParent().left(15).top(25));
+    holo::end();
+    holo::end();
+    ui.endFrame();
+
+    bool foundCenter = false;
+    bool foundBottomRight = false;
+    bool foundExplicit = false;
+    for (const holo::LayoutNode& n : ui.layout().nodes()) {
+        if (n.computed.width == 100.0f && n.computed.height == 60.0f) {
+            foundCenter = true;
+            HOLO_EXPECT_NEAR(n.borderBox.x, 150.0f, 0.1f);
+            HOLO_EXPECT_NEAR(n.borderBox.y, 120.0f, 0.1f);
+        } else if (n.computed.width == 80.0f && n.computed.height == 40.0f) {
+            foundBottomRight = true;
+            HOLO_EXPECT_NEAR(n.borderBox.x, 308.0f, 0.1f);
+            HOLO_EXPECT_NEAR(n.borderBox.y, 244.0f, 0.1f);
+        } else if (n.computed.width == 50.0f && n.computed.height == 30.0f) {
+            foundExplicit = true;
+            HOLO_EXPECT_NEAR(n.borderBox.x, 15.0f, 0.1f);
+            HOLO_EXPECT_NEAR(n.borderBox.y, 25.0f, 0.1f);
+        }
+    }
+    HOLO_EXPECT(foundCenter);
+    HOLO_EXPECT(foundBottomRight);
+    HOLO_EXPECT(foundExplicit);
+}

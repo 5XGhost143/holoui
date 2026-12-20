@@ -354,6 +354,8 @@ public:
     Style anchorName(std::string_view name) const;
     Style positionAnchor(std::string_view anchorNameValue) const;
     Style positionArea(AlignMode vertical, AlignMode horizontal = AlignMode::Center) const;
+    Style centerInParent() const;
+    Style anchorInParent(AlignMode vertical, AlignMode horizontal = AlignMode::Center) const;
     Style visible(bool isVisibleValue) const;
     Style visibility(VisibilityMode mode) const;
     Style windowDragRegion(bool enabled = true) const;

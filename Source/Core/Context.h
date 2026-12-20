@@ -9,6 +9,7 @@
 #include "Geometry/Vec2.h"
 #include "Icons/SvgDocument.h"
 #include "Input/InputState.h"
+#include "Input/InputView.h"
 #include "Layout/LayoutEngine.h"
 #include "Memory/EpochCache.h"
 #include "Memory/FlatMap.h"
@@ -418,7 +419,7 @@ public:
     Vec2 framebufferSize() const;
     CursorKind activeCursor() const;
 
-    const InputState& input() const;
+    InputView input() const;
     DrawList& drawList();
     const DrawList& drawList() const;
     FontAtlas& fontAtlas();

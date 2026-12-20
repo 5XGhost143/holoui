@@ -244,4 +244,20 @@ Color colorMix(const Color& first, const Color& second, float factor) {
     const float mixedAlpha = clampUnit(first.a) + (clampUnit(second.a) - clampUnit(first.a)) * t;
     return oklabToSrgb(mixed, mixedAlpha);
 }
+
+Color Color::rgb(int red, int green, int blue) {
+    return holo::rgb(red, green, blue);
+}
+
+Color Color::rgba(int red, int green, int blue, float alpha) {
+    return holo::rgba(red, green, blue, alpha);
+}
+
+Color Color::hsl(float hueDegrees, float saturationPercent, float lightnessPercent, float alpha) {
+    return holo::hsl(hueDegrees, saturationPercent, lightnessPercent, alpha);
+}
+
+Color Color::oklch(float lightness, float chroma, float hueDegrees, float alpha) {
+    return holo::oklch(lightness, chroma, hueDegrees, alpha);
+}
 }

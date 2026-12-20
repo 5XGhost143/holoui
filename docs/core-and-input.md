@@ -93,7 +93,9 @@ if (ui.shortcut(holo::Key::S, true /* ctrl */)) {
 
 By default, `shortcut()` suppresses single-key triggers while a text input is focused unless `ctrl` or `alt` is held or `allowWhileTyping = true`.
 
-### Reading `InputState` (`ui.input()`)
+### Reading Input (`ui.input()` -> `InputView`)
+
+Always feed events into `Context` using the setters above. `Context::input()` returns a lightweight read-only `holo::InputView` (getters only, no mutators):
 
 - `mousePosition()`, `mouseDelta()`, `scrollDelta()`
 - `isMouseDown(btn)`, `wasMousePressed(btn)`, `wasMouseReleased(btn)`
@@ -101,6 +103,8 @@ By default, `shortcut()` suppresses single-key triggers while a text input is fo
 - `isShiftDown()`, `isCtrlDown()`, `isAltDown()`
 - `textInput()`, `compositionText()`, `compositionCursorOffset()`
 - `activeTouches()`, `pinchGesture()`, `droppedFiles()`, `hasDroppedFiles()`
+
+(`InputState` holds the underlying mutable queue used by `Context` and unit tests.)
 
 ---
 

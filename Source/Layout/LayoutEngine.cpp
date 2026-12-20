@@ -1768,6 +1768,14 @@ void LayoutEngine::layoutAbsoluteChild(NodeId parentId, NodeId childId, const So
         posX = anchor.x + *child.computed.left + child.computed.margin.left;
     } else if (child.computed.right.has_value()) {
         posX = anchor.right() - *child.computed.right - child.computed.margin.right - width;
+    } else if (child.computed.rare->justifySelf.has_value()) {
+        const AlignMode justify = *child.computed.rare->justifySelf;
+        if (justify == AlignMode::Center) {
+            posX = anchor.x + (anchor.width - width) * 0.5f +
+                (child.computed.margin.left - child.computed.margin.right) * 0.5f;
+        } else if (justify == AlignMode::End) {
+            posX = anchor.right() - width - child.computed.margin.right;
+        }
     }
 
     float height = intrinsic.y;
@@ -1784,6 +1792,14 @@ void LayoutEngine::layoutAbsoluteChild(NodeId parentId, NodeId childId, const So
         posY = anchor.y + *child.computed.top + child.computed.margin.top;
     } else if (child.computed.bottom.has_value()) {
         posY = anchor.bottom() - *child.computed.bottom - child.computed.margin.bottom - height;
+    } else if (child.computed.alignSelf.has_value()) {
+        const AlignMode align = *child.computed.alignSelf;
+        if (align == AlignMode::Center) {
+            posY = anchor.y + (anchor.height - height) * 0.5f +
+                (child.computed.margin.top - child.computed.margin.bottom) * 0.5f;
+        } else if (align == AlignMode::End) {
+            posY = anchor.bottom() - height - child.computed.margin.bottom;
+        }
     }
 
     layoutSubtree(childId, Rect(posX, posY, width, height), env);

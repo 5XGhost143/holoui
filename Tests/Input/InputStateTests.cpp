@@ -1,3 +1,4 @@
+#include "Core/Context.h"
 #include "Input/InputState.h"
 #include "TestRegistry.h"
 
@@ -105,4 +106,26 @@ HOLO_TEST(MultiTouchPinchAndDroppedFiles_WhenQueued_TrackGesturesAndClearPerFram
     HOLO_EXPECT(input.pinchGesture().active);
     HOLO_EXPECT_NEAR(input.pinchGesture().deltaScale, 0.25f, 0.01f);
     HOLO_EXPECT_NEAR(input.pinchGesture().center.x, 320.0f, 0.01f);
+}
+
+HOLO_TEST(ContextInput_ReturnsReadOnlyViewMatchingQueuedEvents) {
+    holo::Context ui;
+    ui.setModifiers(true, false, true);
+    ui.setKey(holo::Key::Enter, true);
+    ui.addTextInput("Hi");
+    ui.addScroll(1.0f, -2.0f);
+    ui.beginFrame(800.0f, 600.0f, 120.0f, 80.0f, true);
+
+    const holo::InputView view = ui.input();
+    HOLO_EXPECT(view.isMouseDown());
+    HOLO_EXPECT(view.wasMousePressed());
+    HOLO_EXPECT(view.isKeyDown(holo::Key::Enter));
+    HOLO_EXPECT(view.wasKeyPressed(holo::Key::Enter));
+    HOLO_EXPECT(view.isShiftDown());
+    HOLO_EXPECT(!view.isCtrlDown());
+    HOLO_EXPECT(view.isAltDown());
+    HOLO_EXPECT(view.textInput() == "Hi");
+    HOLO_EXPECT_NEAR(view.scrollDelta().x, 1.0f, 0.001f);
+    HOLO_EXPECT_NEAR(view.scrollDelta().y, -2.0f, 0.001f);
+    ui.endFrame();
 }

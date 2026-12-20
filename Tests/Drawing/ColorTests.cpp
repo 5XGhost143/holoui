@@ -55,3 +55,10 @@ HOLO_TEST(OklchAndColorMix_WhenValidInputsProvided_ProducesExpectedPerceptualCol
     HOLO_EXPECT(mid.r > 0.2f && mid.b > 0.2f);
     HOLO_EXPECT_NEAR(mid.withAlpha(0.3f).a, 0.3f, 0.001f);
 }
+
+HOLO_TEST(ColorStaticHelpers_MatchFreeFunctions) {
+    HOLO_EXPECT(holo::Color::rgb(12, 34, 56) == holo::rgb(12, 34, 56));
+    HOLO_EXPECT(holo::Color::rgba(255, 106, 0, 0.5f) == holo::rgba(255, 106, 0, 0.5f));
+    HOLO_EXPECT(holo::Color::hsl(210.0f, 80.0f, 50.0f, 0.75f) == holo::hsl(210.0f, 80.0f, 50.0f, 0.75f));
+    HOLO_EXPECT(holo::Color::oklch(0.7f, 0.15f, 120.0f, 0.9f) == holo::oklch(0.7f, 0.15f, 120.0f, 0.9f));
+}

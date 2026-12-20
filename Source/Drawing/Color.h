@@ -37,6 +37,10 @@ struct Color {
     }
 
     static Color fromHex(std::string_view hex);
+    static Color rgb(int red, int green, int blue);
+    static Color rgba(int red, int green, int blue, float alpha);
+    static Color hsl(float hueDegrees, float saturationPercent, float lightnessPercent, float alpha = 1.0f);
+    static Color oklch(float lightness, float chroma, float hueDegrees, float alpha = 1.0f);
 };
 
 Color rgb(int red, int green, int blue);

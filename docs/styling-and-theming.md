@@ -98,7 +98,7 @@ Multi-stop linear, radial, and conic gradients are evaluated per-pixel on the GP
 - `.background(brushSpec)`
 - `.backgroundImage(textureId, fit, tint)` / `.backgroundImage(filePath, fit, tint)`
 - `.nineSlice(textureId, uniformInset, texSize, tint)` / `.nineSlice(textureId, top, right, bottom, left, texSize, tint)`
-- `.color(textColor)` / `.accentColor(c)` / `.caretColor(c)` / `.selectionColor(c)` / `.opacity(alpha)`
+- `.color(textColor)` / `.accentColor(c)` / `.caretColor(c)` / `.selectionColor(c)` / `.opacity(alpha)` (containers with children automatically composite `.opacity(...)` as an isolated offscreen group layer)
 - `.radius(uniform)` / `.radius(tl, tr, br, bl)` / `.radiusTop/Bottom/Left/Right(len)` / `.radiusTopLeft/TopRight/BottomRight/BottomLeft(len)` / `.roundedFull()`
 - `.squircle(true)` — smooth continuous superellipse corners
 - `.clipPath(ClipShape::Circle | ClipShape::Ellipse | ClipShape::Inset)` / `.clipCircle()`
@@ -125,6 +125,7 @@ Multi-stop linear, radial, and conic gradients are evaluated per-pixel on the GP
 ### Positioning, Scroll & Interaction
 - `.position(Relative | Absolute | Sticky)` / `.sticky()`
 - `.top()`, `.right()`, `.bottom()`, `.left()`, `.inset()`, `.insetInline()`, `.insetBlock()`
+- `.centerInParent()` (shorthand for `.position(Absolute).alignSelf(Center).justifySelf(Center)`) and `.anchorInParent(verticalAlign, horizontalAlign)` for positioning overlays inside a parent without manual offset math (explicit `left`/`right`/`top`/`bottom` still take precedence).
 - `.zIndex(int)`, `.visible(bool)`, `.visibility(VisibilityMode::Visible | VisibilityMode::Hidden)` (`Hidden` preserves layout box while hiding own visuals & pointer hits)
 - `.anchorName("btn")` / `.positionAnchor("btn")` / `.positionArea(verticalAlign, horizontalAlign)`
 - `.overflow(Visible | Hidden | Scroll)`, `.overflowX(...)`, `.overflowY(...)`, `.smoothScroll(bool)`, `.scrollSnap(None | X | Y | Both)`, `.scrollSnapAlign(align)`, `.scrollMargin(len)`, `.scrollPadding(len)`

@@ -1034,3 +1034,76 @@ HOLO_TEST(ModalChildSelectContextSubMenuAndCombobox_WorkWithoutPrematureClose) {
     pump(actionBtn.x + 20.0f, actionBtn.y + 10.0f, false, false);
     HOLO_EXPECT(subItemClicked);
 }
+
+HOLO_TEST(Button_WithExplicitHeightAndZeroVerticalPadding_CentersTextVertically) {
+    auto measureGlyphYRange = [](holo::AlignMode alignMode, bool useDefaultAlign) {
+        holo::Context ui;
+        ui.beginFrame(400.0f, 200.0f, 0.0f, 0.0f, false);
+        holo::Style btnStyle = holo::style().width(160).height(48).padding(0, 18);
+        if (!useDefaultAlign) {
+            btnStyle = btnStyle.align(alignMode);
+        }
+        holo::button("Play", btnStyle);
+        ui.endFrame();
+
+        float minY = 100000.0f;
+        float maxY = -100000.0f;
+        const auto& verts = ui.drawList().vertices();
+        const auto& indices = ui.drawList().indices();
+        for (const holo::DrawCommand& cmd : ui.drawList().commands()) {
+            if (cmd.textureId != holo::kFontAtlasTexture) {
+                continue;
+            }
+            for (uint32_t i = 0; i < cmd.indexCount; i++) {
+                const uint32_t idx = indices[static_cast<size_t>(cmd.indexOffset + i)];
+                const float y = verts[static_cast<size_t>(cmd.vertexOffset + idx)].position.y;
+                minY = std::min(minY, y);
+                maxY = std::max(maxY, y);
+            }
+        }
+        HOLO_EXPECT(maxY > minY);
+        return std::pair<float, float>(minY, maxY);
+    };
+
+    const auto topRange = measureGlyphYRange(holo::AlignMode::Start, false);
+    const auto centerRange = measureGlyphYRange(holo::AlignMode::Center, true);
+    const auto endRange = measureGlyphYRange(holo::AlignMode::End, false);
+
+    HOLO_EXPECT(centerRange.first > topRange.first + 5.0f);
+    HOLO_EXPECT(endRange.first > centerRange.first + 5.0f);
+
+    const float centerMid = (centerRange.first + centerRange.second) * 0.5f;
+    HOLO_EXPECT(centerMid > 18.0f && centerMid < 30.0f);
+}
+
+HOLO_TEST(TextInput_WithExplicitHeight_CentersSingleLineTextVertically) {
+    auto measureFirstGlyphY = [](holo::AlignMode alignMode) {
+        holo::Context ui;
+        std::string value = "Hello";
+        ui.beginFrame(400.0f, 200.0f, 0.0f, 0.0f, false);
+        holo::textInput(
+            "Hint",
+            value,
+            holo::style().width(200).height(52).padding(0, 12).align(alignMode));
+        ui.endFrame();
+
+        float minY = 100000.0f;
+        const auto& verts = ui.drawList().vertices();
+        const auto& indices = ui.drawList().indices();
+        for (const holo::DrawCommand& cmd : ui.drawList().commands()) {
+            if (cmd.textureId != holo::kFontAtlasTexture) {
+                continue;
+            }
+            for (uint32_t i = 0; i < cmd.indexCount; i++) {
+                const uint32_t idx = indices[static_cast<size_t>(cmd.indexOffset + i)];
+                const float y = verts[static_cast<size_t>(cmd.vertexOffset + idx)].position.y;
+                minY = std::min(minY, y);
+            }
+        }
+        return minY;
+    };
+
+    const float topY = measureFirstGlyphY(holo::AlignMode::Start);
+    const float defaultY = measureFirstGlyphY(holo::AlignMode::Stretch);
+    HOLO_EXPECT(defaultY > topY + 6.0f);
+}

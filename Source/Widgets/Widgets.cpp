@@ -228,6 +228,8 @@ const Style& defaultButtonStyle() {
         .border(1, var("border"))
         .fontSize(15)
         .fontWeight(600)
+        .align(Center)
+        .justify(Center)
         .textAlign(Center)
         .textWrap(false)
         .cursor(Pointer)
@@ -405,7 +407,7 @@ void text(std::string_view content, const Style& customStyle) {
     }
 
     if (inter.focused) {
-        const InputState& input = ctx->input();
+        const InputView input = ctx->input();
         if (input.isCtrlDown() && input.wasKeyPressed(Key::A)) {
             sel.selectAll = true;
             sel.selectionAnchorByte = 0;
@@ -898,7 +900,7 @@ bool editTextCommon(
     bool hasChanged = false;
     if (enabled && interaction.focused) {
         ctx.markTextInputFocused();
-        const InputState& input = ctx.input();
+        const InputView input = ctx.input();
 
         if (allowSelect && input.isCtrlDown() && input.wasKeyPressed(Key::A)) {
             edit.selectAll = !value.empty();
@@ -2304,7 +2306,7 @@ bool arrowNavigate(int& selectedIndex, int itemCount, bool horizontal) {
 
     const Key prevKey = horizontal ? Key::Left : Key::Up;
     const Key nextKey = horizontal ? Key::Right : Key::Down;
-    const InputState& input = ctx->input();
+    const InputView input = ctx->input();
 
     int next = selectedIndex;
     if (input.wasKeyPressed(prevKey)) {
