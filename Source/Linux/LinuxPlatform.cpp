@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <sys/wait.h>
 #include <vector>
 #endif
 
@@ -39,6 +40,17 @@ struct X11Api {
         int,
         const unsigned char*,
         int) = nullptr;
+    int (*queryPointer)(
+        XDisplay*,
+        XWindow,
+        XWindow*,
+        XWindow*,
+        int*,
+        int*,
+        int*,
+        int*,
+        unsigned int*) = nullptr;
+    int (*ungrabPointer)(XDisplay*, unsigned long) = nullptr;
     int (*flush)(XDisplay*) = nullptr;
     int (*defaultScreen)(XDisplay*) = nullptr;
     XWindow (*rootWindow)(XDisplay*, int) = nullptr;
@@ -56,6 +68,8 @@ struct X11Api {
         loadDynamicSymbol(lib, "XInternAtom", internAtom);
         loadDynamicSymbol(lib, "XSendEvent", sendEvent);
         loadDynamicSymbol(lib, "XChangeProperty", changeProperty);
+        loadDynamicSymbol(lib, "XQueryPointer", queryPointer);
+        loadDynamicSymbol(lib, "XUngrabPointer", ungrabPointer);
         loadDynamicSymbol(lib, "XFlush", flush);
         loadDynamicSymbol(lib, "XDefaultScreen", defaultScreen);
         loadDynamicSymbol(lib, "XRootWindow", rootWindow);
@@ -63,6 +77,21 @@ struct X11Api {
             sendEvent != nullptr && flush != nullptr;
     }
 };
+
+std::string escapeShellSingleQuoted(std::string_view value) {
+    std::string out;
+    out.reserve(value.size() + 2u);
+    out.push_back('\'');
+    for (char ch : value) {
+        if (ch == '\'') {
+            out += "'\\''";
+        } else {
+            out.push_back(ch);
+        }
+    }
+    out.push_back('\'');
+    return out;
+}
 
 std::string runCommandRead(const char* command) {
     FILE* pipe = popen(command, "r");
@@ -76,6 +105,24 @@ std::string runCommandRead(const char* command) {
     }
     pclose(pipe);
     return out;
+}
+
+bool runCommandSucceeded(const char* command) {
+    FILE* pipe = popen(command, "r");
+    if (pipe == nullptr) {
+        return false;
+    }
+    std::array<char, 64> buf{};
+    while (std::fgets(buf.data(), static_cast<int>(buf.size()), pipe) != nullptr) {
+    }
+    const int status = pclose(pipe);
+    return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+void trimTrailingNewlines(std::string& value) {
+    while (!value.empty() && (value.back() == '\n' || value.back() == '\r')) {
+        value.pop_back();
+    }
 }
 
 bool containsLower(std::string_view hay, std::string_view needle) {
@@ -99,6 +146,66 @@ bool containsLower(std::string_view hay, std::string_view needle) {
     return false;
 }
 
+void appendDialogFilterArg(std::string& cmd, std::string_view filter) {
+    if (filter.empty()) {
+        return;
+    }
+    cmd += " --file-filter=";
+    cmd += escapeShellSingleQuoted(filter);
+}
+
+XDisplay* openX11Display(X11Api& x11) {
+    if (std::getenv("DISPLAY") == nullptr) {
+        return nullptr;
+    }
+    if (!x11.load()) {
+        return nullptr;
+    }
+    return x11.openDisplay(nullptr);
+}
+
+void sendNetWmClientMessageOnDisplay(
+    X11Api& x11,
+    XDisplay* display,
+    void* nativeWindowHandle,
+    const char* atomName,
+    long d0,
+    long d1,
+    long d2,
+    long d3,
+    long d4) {
+    const XWindow win = static_cast<XWindow>(reinterpret_cast<uintptr_t>(nativeWindowHandle));
+    const XWindow root = x11.rootWindow != nullptr && x11.defaultScreen != nullptr
+        ? x11.rootWindow(display, x11.defaultScreen(display))
+        : 0;
+    const XAtom msgAtom = x11.internAtom(display, atomName, 0);
+    if (root == 0 || msgAtom == 0) {
+        return;
+    }
+    struct ClientMessagePayload {
+        int type = 33;
+        unsigned long serial = 0;
+        int sendEventFlag = 1;
+        XDisplay* display = nullptr;
+        XWindow window = 0;
+        XAtom messageType = 0;
+        int format = 32;
+        long data[5]{};
+        long pad[16]{};
+    };
+    ClientMessagePayload ev{};
+    ev.display = display;
+    ev.window = win;
+    ev.messageType = msgAtom;
+    ev.data[0] = d0;
+    ev.data[1] = d1;
+    ev.data[2] = d2;
+    ev.data[3] = d3;
+    ev.data[4] = d4;
+    x11.sendEvent(display, root, 0, (1L << 20) | (1L << 19), &ev);
+    x11.flush(display);
+}
+
 void sendNetWmClientMessage(
     void* nativeWindowHandle,
     const char* atomName,
@@ -111,50 +218,41 @@ void sendNetWmClientMessage(
         return;
     }
     static X11Api x11;
-    if (!x11.load()) {
-        return;
-    }
-    XDisplay* display = x11.openDisplay(nullptr);
+    XDisplay* display = openX11Display(x11);
     if (display == nullptr) {
         return;
     }
-    const XWindow win = static_cast<XWindow>(reinterpret_cast<uintptr_t>(nativeWindowHandle));
-    const XWindow root = x11.rootWindow != nullptr && x11.defaultScreen != nullptr
-        ? x11.rootWindow(display, x11.defaultScreen(display))
-        : 0;
-    const XAtom msgAtom = x11.internAtom(display, atomName, 0);
-    if (root != 0 && msgAtom != 0) {
-        struct ClientMessagePayload {
-            int type = 33;
-            unsigned long serial = 0;
-            int sendEventFlag = 1;
-            XDisplay* display = nullptr;
-            XWindow window = 0;
-            XAtom messageType = 0;
-            int format = 32;
-            long data[5]{};
-            long pad[16]{};
-        };
-        ClientMessagePayload ev{};
-        ev.display = display;
-        ev.window = win;
-        ev.messageType = msgAtom;
-        ev.data[0] = d0;
-        ev.data[1] = d1;
-        ev.data[2] = d2;
-        ev.data[3] = d3;
-        ev.data[4] = d4;
-        x11.sendEvent(display, root, 0, (1L << 20) | (1L << 19), &ev);
-        x11.flush(display);
-    }
+    sendNetWmClientMessageOnDisplay(x11, display, nativeWindowHandle, atomName, d0, d1, d2, d3, d4);
     x11.closeDisplay(display);
 }
 }
 #endif
 
+bool LinuxPlatform::isWaylandSession() {
+#if defined(__linux__)
+    const char* wlDisplay = std::getenv("WAYLAND_DISPLAY");
+    if (wlDisplay != nullptr && wlDisplay[0] != '\0') {
+        return true;
+    }
+    const char* sessionType = std::getenv("XDG_SESSION_TYPE");
+    return sessionType != nullptr && containsLower(sessionType, "wayland");
+#else
+    return false;
+#endif
+}
+
+bool LinuxPlatform::isX11Session() {
+#if defined(__linux__)
+    const char* display = std::getenv("DISPLAY");
+    return display != nullptr && display[0] != '\0';
+#else
+    return false;
+#endif
+}
+
 std::string LinuxPlatform::readClipboardText() {
 #if defined(__linux__)
-    if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
+    if (isWaylandSession()) {
         std::string wl = runCommandRead("wl-paste --no-newline 2>/dev/null");
         if (!wl.empty()) {
             return wl;
@@ -168,7 +266,7 @@ std::string LinuxPlatform::readClipboardText() {
 
 void LinuxPlatform::writeClipboardText(std::string_view utf8Text) {
 #if defined(__linux__)
-    const char* cmd = std::getenv("WAYLAND_DISPLAY") != nullptr
+    const char* cmd = isWaylandSession()
         ? "wl-copy 2>/dev/null"
         : "xclip -selection clipboard -i 2>/dev/null";
     FILE* pipe = popen(cmd, "w");
@@ -244,7 +342,7 @@ bool LinuxPlatform::setTitleBarVisible(void* nativeWindowHandle, bool visible) {
     if (!x11.load() || x11.changeProperty == nullptr) {
         return false;
     }
-    XDisplay* display = x11.openDisplay(nullptr);
+    XDisplay* display = openX11Display(x11);
     if (display == nullptr) {
         return false;
     }
@@ -283,7 +381,39 @@ bool LinuxPlatform::setTitleBarVisible(void* nativeWindowHandle, bool visible) {
 
 void LinuxPlatform::startWindowDrag(void* nativeWindowHandle) {
 #if defined(__linux__)
-    sendNetWmClientMessage(nativeWindowHandle, "_NET_WM_MOVERESIZE", 0, 0, 8, 1, 1);
+    if (nativeWindowHandle == nullptr) {
+        return;
+    }
+    static X11Api x11;
+    XDisplay* display = openX11Display(x11);
+    if (display == nullptr) {
+        return;
+    }
+    int rootX = 0;
+    int rootY = 0;
+    if (x11.queryPointer != nullptr && x11.rootWindow != nullptr && x11.defaultScreen != nullptr) {
+        const XWindow root = x11.rootWindow(display, x11.defaultScreen(display));
+        XWindow rootRet = 0;
+        XWindow childRet = 0;
+        int winX = 0;
+        int winY = 0;
+        unsigned int mask = 0;
+        x11.queryPointer(display, root, &rootRet, &childRet, &rootX, &rootY, &winX, &winY, &mask);
+    }
+    if (x11.ungrabPointer != nullptr) {
+        x11.ungrabPointer(display, 0UL);
+    }
+    sendNetWmClientMessageOnDisplay(
+        x11,
+        display,
+        nativeWindowHandle,
+        "_NET_WM_MOVERESIZE",
+        static_cast<long>(rootX),
+        static_cast<long>(rootY),
+        8,
+        1,
+        1);
+    x11.closeDisplay(display);
 #else
     (void)nativeWindowHandle;
 #endif
@@ -295,10 +425,7 @@ void LinuxPlatform::minimizeWindow(void* nativeWindowHandle) {
         return;
     }
     static X11Api x11;
-    if (!x11.load()) {
-        return;
-    }
-    XDisplay* display = x11.openDisplay(nullptr);
+    XDisplay* display = openX11Display(x11);
     if (display == nullptr) {
         return;
     }
@@ -318,18 +445,18 @@ void LinuxPlatform::minimizeWindow(void* nativeWindowHandle) {
 
 void LinuxPlatform::toggleMaximizeWindow(void* nativeWindowHandle) {
 #if defined(__linux__)
-    static X11Api x11;
-    if (!x11.load()) {
+    if (nativeWindowHandle == nullptr) {
         return;
     }
-    XDisplay* display = x11.openDisplay(nullptr);
+    static X11Api x11;
+    XDisplay* display = openX11Display(x11);
     if (display == nullptr) {
         return;
     }
     const long maxH = static_cast<long>(x11.internAtom(display, "_NET_WM_STATE_MAXIMIZED_HORZ", 0));
     const long maxV = static_cast<long>(x11.internAtom(display, "_NET_WM_STATE_MAXIMIZED_VERT", 0));
+    sendNetWmClientMessageOnDisplay(x11, display, nativeWindowHandle, "_NET_WM_STATE", 2, maxH, maxV, 1, 0);
     x11.closeDisplay(display);
-    sendNetWmClientMessage(nativeWindowHandle, "_NET_WM_STATE", 2, maxH, maxV, 1, 0);
 #else
     (void)nativeWindowHandle;
 #endif
@@ -349,27 +476,24 @@ std::string LinuxPlatform::openFileDialog(
     std::string_view filter,
     std::string_view defaultPath) {
     (void)nativeWindowHandle;
-    (void)filter;
 #if defined(__linux__)
     std::string cmd = "zenity --file-selection";
     if (!title.empty()) {
-        cmd += " --title=\"";
-        cmd += title;
-        cmd += "\"";
+        cmd += " --title=";
+        cmd += escapeShellSingleQuoted(title);
     }
     if (!defaultPath.empty()) {
-        cmd += " --filename=\"";
-        cmd += defaultPath;
-        cmd += "\"";
+        cmd += " --filename=";
+        cmd += escapeShellSingleQuoted(defaultPath);
     }
+    appendDialogFilterArg(cmd, filter);
     cmd += " 2>/dev/null";
     std::string out = runCommandRead(cmd.c_str());
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) {
-        out.pop_back();
-    }
+    trimTrailingNewlines(out);
     return out;
 #else
     (void)title;
+    (void)filter;
     (void)defaultPath;
     return std::string();
 #endif
@@ -381,27 +505,24 @@ std::string LinuxPlatform::saveFileDialog(
     std::string_view filter,
     std::string_view defaultPath) {
     (void)nativeWindowHandle;
-    (void)filter;
 #if defined(__linux__)
     std::string cmd = "zenity --file-selection --save --confirm-overwrite";
     if (!title.empty()) {
-        cmd += " --title=\"";
-        cmd += title;
-        cmd += "\"";
+        cmd += " --title=";
+        cmd += escapeShellSingleQuoted(title);
     }
     if (!defaultPath.empty()) {
-        cmd += " --filename=\"";
-        cmd += defaultPath;
-        cmd += "\"";
+        cmd += " --filename=";
+        cmd += escapeShellSingleQuoted(defaultPath);
     }
+    appendDialogFilterArg(cmd, filter);
     cmd += " 2>/dev/null";
     std::string out = runCommandRead(cmd.c_str());
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) {
-        out.pop_back();
-    }
+    trimTrailingNewlines(out);
     return out;
 #else
     (void)title;
+    (void)filter;
     (void)defaultPath;
     return std::string();
 #endif
@@ -412,22 +533,23 @@ std::string LinuxPlatform::pickFolderDialog(
     std::string_view title,
     std::string_view defaultPath) {
     (void)nativeWindowHandle;
-    (void)defaultPath;
 #if defined(__linux__)
     std::string cmd = "zenity --file-selection --directory";
     if (!title.empty()) {
-        cmd += " --title=\"";
-        cmd += title;
-        cmd += "\"";
+        cmd += " --title=";
+        cmd += escapeShellSingleQuoted(title);
+    }
+    if (!defaultPath.empty()) {
+        cmd += " --filename=";
+        cmd += escapeShellSingleQuoted(defaultPath);
     }
     cmd += " 2>/dev/null";
     std::string out = runCommandRead(cmd.c_str());
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) {
-        out.pop_back();
-    }
+    trimTrailingNewlines(out);
     return out;
 #else
     (void)title;
+    (void)defaultPath;
     return std::string();
 #endif
 }
@@ -438,10 +560,31 @@ bool LinuxPlatform::showMessageDialog(
     std::string_view message,
     int buttonsMode) {
     (void)nativeWindowHandle;
+#if defined(__linux__)
+    std::string cmd = "zenity";
+    if (buttonsMode == 0) {
+        cmd += " --info";
+    } else if (buttonsMode == 1) {
+        cmd += " --question --ok-label=OK --cancel-label=Cancel";
+    } else {
+        cmd += " --question";
+    }
+    if (!title.empty()) {
+        cmd += " --title=";
+        cmd += escapeShellSingleQuoted(title);
+    }
+    if (!message.empty()) {
+        cmd += " --text=";
+        cmd += escapeShellSingleQuoted(message);
+    }
+    cmd += " 2>/dev/null";
+    return runCommandSucceeded(cmd.c_str());
+#else
     (void)title;
     (void)message;
     (void)buttonsMode;
     return false;
+#endif
 }
 
 void LinuxPlatform::syncAccessibility(

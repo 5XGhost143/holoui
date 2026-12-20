@@ -11,6 +11,8 @@
 namespace holo {
 class LinuxPlatform {
 public:
+    static bool isWaylandSession();
+    static bool isX11Session();
     static std::string readClipboardText();
     static void writeClipboardText(std::string_view utf8Text);
     static Theme detectSystemTheme();

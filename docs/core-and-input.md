@@ -121,7 +121,8 @@ ui.setWindowAppearance(holo::WindowBackdrop::Mica, true /* darkTitleBar */, true
 ```
 
 - **Windows (`Win32`)**: Attaching the hook handles `WM_NCCALCSIZE`, `WM_NCHITTEST` via `ui.hitTestWindowFrame(x, y)`, and DPI messages automatically.
-- **Linux / macOS / Custom Engines**: Supply `WindowCallbacks` and call `ui.hitTestWindowFrame(x, y)` or `ui.wantsWindowDrag(x, y)`:
+- **Linux (`Wayland` & `X11`)**: `LinuxPlatform` exposes `isWaylandSession()` / `isX11Session()`, Wayland/X11 clipboard (`wl-paste`/`wl-copy` with `xclip` fallback), escaped `zenity` file/folder/message dialogs, and X11 window actions (`startWindowDrag` with `XQueryPointer`, `minimizeWindow`, `toggleMaximizeWindow`, `closeWindow`, `setTitleBarVisible`). `examples/ShopLinuxHost.h` demonstrates both native Wayland (`xdg-shell` + `VK_KHR_wayland_surface`, enabled automatically when `libwayland-dev` and `wayland-protocols` are installed) and X11 (`VK_KHR_xlib_surface`) with automatic fallback and `poll()` idle waiting.
+- **macOS / Custom Engines**: Supply `WindowCallbacks` and call `ui.hitTestWindowFrame(x, y)` or `ui.wantsWindowDrag(x, y)`:
 
 ```cpp
 ui.setWindowCallbacks({

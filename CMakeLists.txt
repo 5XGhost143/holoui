@@ -272,12 +272,48 @@ add_library(holo::HoloBackends ALIAS HoloBackends)
 target_link_libraries(HoloBackends INTERFACE HoloUI ${HOLO_ENABLED_ADAPTERS})
 
 if(PROJECT_IS_TOP_LEVEL)
+    set(HOLO_LINUX_WAYLAND_ENABLED OFF)
+    set(HOLO_WAYLAND_PROTO_SOURCES "")
     if(UNIX AND NOT APPLE)
         find_package(X11 REQUIRED)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(WAYLAND_CLIENT QUIET wayland-client)
+            pkg_check_modules(WAYLAND_PROTOCOLS QUIET wayland-protocols)
+            find_program(HOLO_WAYLAND_SCANNER NAMES wayland-scanner)
+            if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_FOUND AND HOLO_WAYLAND_SCANNER)
+                pkg_get_variable(HOLO_WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+                set(HOLO_XDG_SHELL_XML "${HOLO_WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
+                if(EXISTS "${HOLO_XDG_SHELL_XML}")
+                    enable_language(C)
+                    set(HOLO_WAYLAND_GEN_DIR "${HOLO_GENERATED_INCLUDE_DIR}/Wayland")
+                    file(MAKE_DIRECTORY "${HOLO_WAYLAND_GEN_DIR}")
+                    set(HOLO_XDG_SHELL_HDR "${HOLO_WAYLAND_GEN_DIR}/xdg-shell-client-protocol.h")
+                    set(HOLO_XDG_SHELL_SRC "${HOLO_WAYLAND_GEN_DIR}/xdg-shell-client-protocol.c")
+                    add_custom_command(
+                        OUTPUT "${HOLO_XDG_SHELL_HDR}"
+                        COMMAND "${HOLO_WAYLAND_SCANNER}" client-header
+                            "${HOLO_XDG_SHELL_XML}" "${HOLO_XDG_SHELL_HDR}"
+                        DEPENDS "${HOLO_XDG_SHELL_XML}"
+                        VERBATIM
+                    )
+                    add_custom_command(
+                        OUTPUT "${HOLO_XDG_SHELL_SRC}"
+                        COMMAND "${HOLO_WAYLAND_SCANNER}" private-code
+                            "${HOLO_XDG_SHELL_XML}" "${HOLO_XDG_SHELL_SRC}"
+                        DEPENDS "${HOLO_XDG_SHELL_XML}" "${HOLO_XDG_SHELL_HDR}"
+                        VERBATIM
+                    )
+                    set_source_files_properties("${HOLO_XDG_SHELL_SRC}" PROPERTIES COMPILE_OPTIONS "-w")
+                    set(HOLO_WAYLAND_PROTO_SOURCES "${HOLO_XDG_SHELL_SRC}" "${HOLO_XDG_SHELL_HDR}")
+                    set(HOLO_LINUX_WAYLAND_ENABLED ON)
+                endif()
+            endif()
+        endif()
     endif()
 
     function(holo_add_example TARGET_NAME SOURCE_REL_PATH LINK_TARGET)
-        add_executable(${TARGET_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE_REL_PATH}")
+        add_executable(${TARGET_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE_REL_PATH}" ${ARGN})
         target_link_libraries(${TARGET_NAME} PRIVATE ${LINK_TARGET})
         if(WIN32)
             target_link_libraries(${TARGET_NAME} PRIVATE user32 gdi32)
@@ -286,14 +322,28 @@ if(PROJECT_IS_TOP_LEVEL)
             target_include_directories(${TARGET_NAME} PRIVATE ${X11_INCLUDE_DIR})
         endif()
         set_target_properties(${TARGET_NAME} PROPERTIES CXX_EXTENSIONS OFF)
-        target_compile_options(${TARGET_NAME} PRIVATE ${HOLO_WARNING_FLAGS})
+        target_compile_options(${TARGET_NAME} PRIVATE
+            $<$<COMPILE_LANGUAGE:CXX>:${HOLO_WARNING_FLAGS}>)
     endfunction()
 
     if(WIN32 AND HOLO_BUILD_D3D11)
         holo_add_example(HoloShopDemoD3D11 "examples/ShopDemoD3D11.cpp" HoloD3D11)
     endif()
     if(HOLO_BUILD_VULKAN)
-        holo_add_example(HoloShopDemoVulkan "examples/ShopDemoVulkan.cpp" HoloVulkan)
+        if(UNIX AND NOT APPLE AND HOLO_LINUX_WAYLAND_ENABLED)
+            holo_add_example(
+                HoloShopDemoVulkan
+                "examples/ShopDemoVulkan.cpp"
+                HoloVulkan
+                ${HOLO_WAYLAND_PROTO_SOURCES})
+            target_compile_definitions(HoloShopDemoVulkan PRIVATE HOLO_HAS_WAYLAND)
+            target_include_directories(HoloShopDemoVulkan PRIVATE
+                ${WAYLAND_CLIENT_INCLUDE_DIRS}
+                "${HOLO_GENERATED_INCLUDE_DIR}/Wayland")
+            target_link_libraries(HoloShopDemoVulkan PRIVATE ${WAYLAND_CLIENT_LIBRARIES})
+        else()
+            holo_add_example(HoloShopDemoVulkan "examples/ShopDemoVulkan.cpp" HoloVulkan)
+        endif()
     endif()
 
     enable_testing()

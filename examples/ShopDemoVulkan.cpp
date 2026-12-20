@@ -1,16 +1,25 @@
+#include "ShopLinuxHost.h"
 #include "ShopWin32Host.h"
 
-#if defined(_WIN32) && defined(HOLO_HAS_VULKAN)
+#if (defined(_WIN32) || defined(__linux__)) && defined(HOLO_HAS_VULKAN)
 #include "Vulkan/VulkanBackend.h"
 
 #include <vulkan/vulkan.h>
+#if defined(_WIN32)
 #include <vulkan/vulkan_win32.h>
+#elif defined(__linux__)
+#include <vulkan/vulkan_xlib.h>
+#if defined(HOLO_HAS_WAYLAND)
+#include <vulkan/vulkan_wayland.h>
+#endif
+#endif
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -137,7 +146,11 @@ struct VulkanSwapchainContext {
         destroyAll();
     }
 
-    bool init(HWND hwnd, int width, int height) {
+    bool initWithSurface(
+        const char* platformSurfaceExt,
+        const std::function<VkResult(VkInstance, VkSurfaceKHR*)>& createSurfaceFn,
+        int width,
+        int height) {
         VkApplicationInfo appInfo{};
         appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
         appInfo.pApplicationName = "EmberMarket";
@@ -145,7 +158,7 @@ struct VulkanSwapchainContext {
 
         const char* instanceExts[] = {
             VK_KHR_SURFACE_EXTENSION_NAME,
-            VK_KHR_WIN32_SURFACE_EXTENSION_NAME
+            platformSurfaceExt
         };
         VkInstanceCreateInfo instInfo{};
         instInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -156,11 +169,7 @@ struct VulkanSwapchainContext {
             return false;
         }
 
-        VkWin32SurfaceCreateInfoKHR surfInfo{};
-        surfInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
-        surfInfo.hwnd = hwnd;
-        surfInfo.hinstance = GetModuleHandleW(nullptr);
-        if (vkCreateWin32SurfaceKHR(instance, &surfInfo, nullptr, &surface) != VK_SUCCESS) {
+        if (createSurfaceFn(instance, &surface) != VK_SUCCESS) {
             return false;
         }
 
@@ -452,6 +461,7 @@ struct VulkanSwapchainContext {
     }
 };
 
+#if defined(_WIN32)
 int runWin32VulkanShop(bool smokeTest) {
     holo_shop::ShopState state;
     holo_shop::initCatalog(state);
@@ -467,7 +477,14 @@ int runWin32VulkanShop(bool smokeTest) {
     }
 
     VulkanSwapchainContext vk;
-    if (!vk.init(host.hwnd, state.width, state.height)) {
+    const auto createSurf = [&](VkInstance inst, VkSurfaceKHR* outSurf) {
+        VkWin32SurfaceCreateInfoKHR surfInfo{};
+        surfInfo.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+        surfInfo.hwnd = host.hwnd;
+        surfInfo.hinstance = GetModuleHandleW(nullptr);
+        return vkCreateWin32SurfaceKHR(inst, &surfInfo, nullptr, outSurf);
+    };
+    if (!vk.initWithSurface(VK_KHR_WIN32_SURFACE_EXTENSION_NAME, createSurf, state.width, state.height)) {
         return smokeTest ? holo_shop::runHeadlessCoreShop() : 1;
     }
 
@@ -631,6 +648,239 @@ int runWin32VulkanShop(bool smokeTest) {
     backend.reset();
     return exitCode;
 }
+#endif
+
+#if defined(__linux__)
+template <typename HostType, typename CreateSurfaceFn, typename WireCallbacksFn>
+int runLinuxVulkanShopWithHost(
+    HostType& host,
+    holo_shop::ShopState& state,
+    bool smokeTest,
+    const char* surfaceExt,
+    CreateSurfaceFn&& createSurfaceFn,
+    WireCallbacksFn&& wireCallbacksFn) {
+    VulkanSwapchainContext vk;
+    if (!vk.initWithSurface(surfaceExt, createSurfaceFn, state.width, state.height)) {
+        return smokeTest ? holo_shop::runHeadlessCoreShop() : 1;
+    }
+
+    holo::Context ui;
+    holo_shop::configureLinuxShopContext(ui, state, nullptr, smokeTest, 9230);
+    if (!smokeTest) {
+        wireCallbacksFn(ui);
+    }
+
+    holo::VulkanBackendInfo backendInfo{};
+    backendInfo.physicalDevice = vk.physicalDevice;
+    backendInfo.device = vk.device;
+    backendInfo.graphicsQueue = vk.graphicsQueue;
+    backendInfo.queueFamilyIndex = vk.queueFamilies.graphics;
+    backendInfo.renderPass = vk.renderPass;
+    backendInfo.colorFormat = vk.surfaceFormat.format;
+    backendInfo.framesInFlight = kFramesInFlight;
+
+    auto backend = std::make_unique<holo::VulkanBackend>(ui, backendInfo);
+    if (!backend->isValid()) {
+        state.ui = nullptr;
+        backend.reset();
+        return 1;
+    }
+
+    int exitCode = 0;
+    int frames = 0;
+    int dirtyFrames = 2;
+    int cachedW = static_cast<int>(vk.extent.width);
+    int cachedH = static_cast<int>(vk.extent.height);
+    uint32_t frameSlot = 0;
+    bool swapchainDirty = false;
+    auto prevTime = std::chrono::steady_clock::now();
+
+    while (state.running) {
+        bool hadEvents = false;
+        if (!host.pumpEvents(state, hadEvents)) {
+            break;
+        }
+        if (hadEvents) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
+        if (state.isMinimized) {
+            host.waitForActivity(state);
+            continue;
+        }
+        if (swapchainDirty || state.width != cachedW || state.height != cachedH ||
+            vk.swapchain == VK_NULL_HANDLE) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
+        if (!smokeTest && dirtyFrames <= 0 && !ui.needsRedraw()) {
+            if (host.waitForActivity(state)) {
+                dirtyFrames = std::max(dirtyFrames, 2);
+            }
+            prevTime = std::chrono::steady_clock::now();
+            continue;
+        }
+        if (swapchainDirty || state.width != cachedW || state.height != cachedH ||
+            vk.swapchain == VK_NULL_HANDLE) {
+            if (!vk.recreateSwapchain(state.width, state.height)) {
+                exitCode = 1;
+                break;
+            }
+            cachedW = state.width;
+            cachedH = state.height;
+            swapchainDirty = false;
+            if (vk.swapchain == VK_NULL_HANDLE) {
+                host.waitForActivity(state);
+                continue;
+            }
+        }
+
+        vkWaitForFences(vk.device, 1, &vk.inFlight[frameSlot], VK_TRUE, UINT64_MAX);
+        uint32_t imageIndex = 0;
+        const VkResult acq = vkAcquireNextImageKHR(
+            vk.device,
+            vk.swapchain,
+            UINT64_MAX,
+            vk.imageAvailable[frameSlot],
+            VK_NULL_HANDLE,
+            &imageIndex);
+        if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+            swapchainDirty = true;
+            continue;
+        }
+        if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
+            exitCode = 1;
+            break;
+        }
+        vkResetFences(vk.device, 1, &vk.inFlight[frameSlot]);
+
+        const float dt = holo_shop::stepLinuxDeltaTime(smokeTest, frames, prevTime);
+        holo_shop::buildShopUI(ui, state, dt);
+
+        VkCommandBuffer cmd = vk.commandBuffers[frameSlot];
+        vkResetCommandBuffer(cmd, 0);
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &beginInfo);
+
+        backend->prepareFrame(cmd);
+
+        VkClearValue clearColor{};
+        clearColor.color = {{0.035f, 0.035f, 0.047f, 1.0f}};
+        VkRenderPassBeginInfo rpBegin{};
+        rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rpBegin.renderPass = vk.renderPass;
+        rpBegin.framebuffer = vk.framebuffers[imageIndex];
+        rpBegin.renderArea.extent = vk.extent;
+        rpBegin.clearValueCount = 1;
+        rpBegin.pClearValues = &clearColor;
+
+        vkCmdBeginRenderPass(cmd, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
+        backend->render(cmd);
+        vkCmdEndRenderPass(cmd);
+        vkEndCommandBuffer(cmd);
+
+        const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = &vk.imageAvailable[frameSlot];
+        submit.pWaitDstStageMask = &waitStage;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &cmd;
+        submit.signalSemaphoreCount = 1;
+        submit.pSignalSemaphores = &vk.renderFinished[imageIndex];
+        if (vkQueueSubmit(vk.graphicsQueue, 1, &submit, vk.inFlight[frameSlot]) != VK_SUCCESS) {
+            exitCode = 1;
+            break;
+        }
+
+        VkPresentInfoKHR present{};
+        present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        present.waitSemaphoreCount = 1;
+        present.pWaitSemaphores = &vk.renderFinished[imageIndex];
+        present.swapchainCount = 1;
+        present.pSwapchains = &vk.swapchain;
+        present.pImageIndices = &imageIndex;
+        const VkResult pres = vkQueuePresentKHR(vk.presentQueue, &present);
+        if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR || acq == VK_SUBOPTIMAL_KHR) {
+            swapchainDirty = true;
+        } else if (pres != VK_SUCCESS) {
+            exitCode = 1;
+            break;
+        }
+
+        frameSlot = (frameSlot + 1) % kFramesInFlight;
+        frames += 1;
+        if (dirtyFrames > 0) {
+            dirtyFrames -= 1;
+        }
+        if (ui.needsRedraw()) {
+            dirtyFrames = std::max(dirtyFrames, 2);
+        }
+        if (smokeTest && frames >= 2) {
+            break;
+        }
+    }
+
+    vkDeviceWaitIdle(vk.device);
+    state.ui = nullptr;
+    backend.reset();
+    return exitCode;
+}
+
+int runLinuxVulkanShop(bool smokeTest) {
+    holo_shop::ShopState state;
+    holo_shop::initCatalog(state);
+
+#if defined(HOLO_HAS_WAYLAND)
+    {
+        holo_shop::WaylandWindowHost wlHost;
+        if (wlHost.create(state, "Ember Market - Vulkan (Wayland)")) {
+            auto createSurf = [&](VkInstance inst, VkSurfaceKHR* outSurf) {
+                VkWaylandSurfaceCreateInfoKHR surfInfo{};
+                surfInfo.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+                surfInfo.display = wlHost.display;
+                surfInfo.surface = wlHost.surface;
+                return vkCreateWaylandSurfaceKHR(inst, &surfInfo, nullptr, outSurf);
+            };
+            auto wireCb = [&](holo::Context& ui) {
+                wlHost.wireWindowCallbacks(ui, state);
+            };
+            return runLinuxVulkanShopWithHost(
+                wlHost,
+                state,
+                smokeTest,
+                VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
+                createSurf,
+                wireCb);
+        }
+    }
+#endif
+
+    holo_shop::X11WindowHost x11Host;
+    if (x11Host.create(state, "Ember Market - Vulkan (X11)", smokeTest)) {
+        auto createSurf = [&](VkInstance inst, VkSurfaceKHR* outSurf) {
+            VkXlibSurfaceCreateInfoKHR surfInfo{};
+            surfInfo.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+            surfInfo.dpy = x11Host.display;
+            surfInfo.window = x11Host.window;
+            return vkCreateXlibSurfaceKHR(inst, &surfInfo, nullptr, outSurf);
+        };
+        auto wireCb = [&](holo::Context& ui) {
+            x11Host.wireWindowCallbacks(ui, state);
+        };
+        return runLinuxVulkanShopWithHost(
+            x11Host,
+            state,
+            smokeTest,
+            VK_KHR_XLIB_SURFACE_EXTENSION_NAME,
+            createSurf,
+            wireCb);
+    }
+
+    return smokeTest ? holo_shop::runHeadlessCoreShop() : 1;
+}
+#endif
 }
 #endif
 
@@ -638,6 +888,8 @@ int main(int argc, char** argv) {
     const bool smokeTest = holo_shop::hasSmokeTestFlag(argc, argv);
 #if defined(_WIN32) && defined(HOLO_HAS_VULKAN)
     return runWin32VulkanShop(smokeTest);
+#elif defined(__linux__) && defined(HOLO_HAS_VULKAN)
+    return runLinuxVulkanShop(smokeTest);
 #else
     (void)smokeTest;
     return holo_shop::runHeadlessCoreShop();
